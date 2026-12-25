@@ -185,6 +185,12 @@ static inline long mos_task_cpu(syscall_cpu_stats_t* out) {
     return mos_syscall(SYS_TASK, SYS_TASK_CPU, (long)(uintptr_t)out, 0);
 }
 
+// The last programs that crashed, newest first (SYS_TASK_CRASHES). Returns
+// how many entries were written (at most SYS_CRASH_HISTORY) or an error.
+static inline long mos_task_crashes(syscall_crash_info_t* entries, size_t max_entries) {
+    return mos_syscall(SYS_TASK, SYS_TASK_CRASHES, (long)(uintptr_t)entries, (long)max_entries);
+}
+
 // Convenience: write a NUL-terminated string to stdout.
 static inline long mos_puts(const char* str) {
     size_t len = 0;

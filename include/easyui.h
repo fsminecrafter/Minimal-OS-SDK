@@ -106,6 +106,9 @@ enum {
 /* Button styles for setstyle(). */
 enum { EASYUI_PRIMARY = 0, EASYUI_SECONDARY, EASYUI_DANGER, EASYUI_FLAT };
 
+/* Kinds for alert() and drawalerticon(). */
+enum { EASYUI_ALERT_MESSAGE = 0, EASYUI_ALERT_WARNING, EASYUI_ALERT_ERROR, EASYUI_ALERT_CRASH };
+
 /* Text alignment for setalign(). */
 enum { EASYUI_ALIGN_LEFT = 0, EASYUI_ALIGN_CENTER, EASYUI_ALIGN_RIGHT };
 
@@ -270,6 +273,9 @@ typedef struct {
     /* --- pointer: window coordinates, buttons bit 0 = left (-1, -1 when
      * it is outside) --- */
     void (*mouse)(int* x, int* y, int* buttons);
+    /* --- alerts: a messagebox with an icon (EASYUI_ALERT_*) --- */
+    void (*alert)(int kind, const char* title, const char* text);
+    void (*drawalerticon)(int kind, int x, int y, int size);
 } easyui_api_t;
 
 #ifdef __cplusplus
@@ -448,7 +454,7 @@ static int eui_glass;           /* the window background is see-through */
 static int eui_caret_on;
 static long eui_caret_time;
 static int32_t eui_cx0, eui_cy0, eui_cx1, eui_cy1;   /* clip rectangle */
-static int eui_msg_active, eui_msg_hover;
+static int eui_msg_active, eui_msg_hover, eui_msg_kind = -1;   /* kind -1: no icon */
 static char eui_msg_title[64], eui_msg_text[256];
 
 /* ---------------------------------------------------------------------
@@ -1902,10 +1908,60 @@ static void eui_paint_dropdown(void) {
     eui_use(0);
 }
 
+/* The icon of an alert, `size` pixels square: a blue disc with an "i", a
+ * yellow triangle with a "!", a red disc with a cross, or for a crash a
+ * window with a cross in it. */
+static void eui_alerticon(int kind, int32_t x, int32_t y, int32_t size) {
+    int32_t c = size / 2, t = size / 10 < 2 ? 2 : size / 10;
+    if (kind == EASYUI_ALERT_WARNING) {
+        /* Four samples a row and column give the slanted edges soft steps. */
+        for (int32_t py = 0; py < size; py++)
+            for (int32_t px = 0; px < size; px++) {
+                int in = 0;
+                for (int32_t sy = 0; sy < 4; sy++)
+                    for (int32_t sx = 0; sx < 4; sx++) {
+                        int32_t dx = px * 8 + sx * 2 + 1 - size * 4, dy = py * 8 + sy * 2 + 1;
+                        if (dx < 0) dx = -dx;
+                        if (dx * 2 <= dy) in++;
+                    }
+                if (in) eui_span(x + px, x + px + 1, y + py, ((uint32_t)(in * 255 / 16) << 24) | 0xF2B01Eu);
+            }
+        eui_fillroundrect(x + c - t / 2, y + size * 38 / 100, t, size * 30 / 100, t / 2, 0xFF2B2107u);
+        eui_fillcircle(x + c - t / 2 + t / 2, y + size * 80 / 100, (t + 1) / 2, 0xFF2B2107u);
+        return;
+    }
+    if (kind == EASYUI_ALERT_CRASH) {
+        int32_t top = size / 10, h = size - 2 * top;
+        eui_fillroundrect(x, y + top, size, h, size / 9, 0xFF7E8B96u);
+        eui_fillroundrect(x + 2, y + top + size / 5, size - 4, h - size / 5 - 2, size / 12, 0xFFF4F6F8u);
+        for (int32_t i = 0; i < 3; i++)
+            eui_fillcircle(x + size / 8 + i * size / 8, y + top + size / 10, size / 28 + 1, 0xFFF4F6F8u);
+        int32_t cy = y + top + size / 5 + (h - size / 5) / 2, r = size * 17 / 100;
+        for (int32_t i = -r; i <= r; i++) {
+            eui_fillcircle(x + c + i, cy + i, t / 2, 0xFFD93A3Au);
+            eui_fillcircle(x + c + i, cy - i, t / 2, 0xFFD93A3Au);
+        }
+        return;
+    }
+    if (kind == EASYUI_ALERT_ERROR) {
+        int32_t r = size * 19 / 100;
+        eui_fillcircle(x + c, y + c, c, 0xFFD93A3Au);
+        for (int32_t i = -r; i <= r; i++) {
+            eui_fillcircle(x + c + i, y + c + i, t / 2, 0xFFFFFFFFu);
+            eui_fillcircle(x + c + i, y + c - i, t / 2, 0xFFFFFFFFu);
+        }
+        return;
+    }
+    eui_fillcircle(x + c, y + c, c, 0xFF2F7FD6u);
+    eui_fillcircle(x + c, y + size * 28 / 100, (t + 1) / 2 + 1, 0xFFFFFFFFu);
+    eui_fillroundrect(x + c - t / 2, y + size * 42 / 100, t, size * 34 / 100, t / 2, 0xFFFFFFFFu);
+}
+
 static void eui_paint_message(void) {
     int32_t mw = eui_W - 40 < 380 ? eui_W - 40 : 380, mh = 170;
     int32_t x = (eui_W - mw) / 2, y = (eui_H - mh) / 2;
     int32_t bw = 90, bh = 30, bx = x + mw - bw - 16, by = y + mh - bh - 16;
+    int32_t in = eui_msg_kind < 0 ? 20 : 74;       /* text starts right of the icon */
     eui_use(0);
     eui_tpx = 0;      /* the window's font, at the message's own sizes */
     eui_fillrect(0, 0, eui_W, eui_H, 0x660A1218u);
@@ -1916,9 +1972,10 @@ static void eui_paint_message(void) {
         eui_fillrect(x + 1, y + 1, mw - 2, mh - 2, 0xFFFFFFFFu);
         eui_fillrect(x + 1, by - 14, mw - 2, y + mh - 1 - (by - 14), 0xFFF0F0F0u);
         eui_fillrect(x + 1, by - 14, mw - 2, 1, 0xFFDFDFDFu);
-        eui_clip(x + 20, y, mw - 40, mh);
-        eui_drawtext(x + 20, y + 18, eui_msg_title, 0xFF1E3287u, 2);
-        eui_textbox(x + 20, y + 48, mw - 40, mh - 110, eui_msg_text, 0xFF000000u, 1, EASYUI_ALIGN_LEFT);
+        if (eui_msg_kind >= 0) eui_alerticon(eui_msg_kind, x + 20, y + 20, 40);
+    eui_clip(x + in, y, mw - in - 20, mh);
+        eui_drawtext(x + in, y + 18, eui_msg_title, 0xFF1E3287u, 2);
+        eui_textbox(x + in, y + 48, mw - in - 20, mh - 110, eui_msg_text, 0xFF000000u, 1, EASYUI_ALIGN_LEFT);
         eui_clip_all();
         eui_aero_button(bx, by, bw, bh, 3, eui_msg_hover, 0, 1, 0);
         eui_drawtext(bx + (bw - eui_textwidth("OK", 1)) / 2, by + (bh - eui_texth(1)) / 2, "OK", 0xFF000000u, 1);
@@ -1927,9 +1984,10 @@ static void eui_paint_message(void) {
     eui_fillroundrect(x - 3, y - 1, mw + 6, mh + 8, 14, 0x30000000u);
     eui_fillroundrect(x, y, mw, mh, 12, eui_th.border);
     eui_fillroundrect(x + 1, y + 1, mw - 2, mh - 2, 11, eui_solid(eui_th.background));
-    eui_clip(x + 20, y, mw - 40, mh);
-    eui_drawtext(x + 20, y + 18, eui_msg_title, eui_th.text, 2);
-    eui_textbox(x + 20, y + 48, mw - 40, mh - 110, eui_msg_text, eui_th.muted, 1, EASYUI_ALIGN_LEFT);
+    if (eui_msg_kind >= 0) eui_alerticon(eui_msg_kind, x + 20, y + 20, 40);
+    eui_clip(x + in, y, mw - in - 20, mh);
+    eui_drawtext(x + in, y + 18, eui_msg_title, eui_th.text, 2);
+    eui_textbox(x + in, y + 48, mw - in - 20, mh - 110, eui_msg_text, eui_th.muted, 1, EASYUI_ALIGN_LEFT);
     eui_clip_all();
     eui_fillroundrect(bx, by, bw, bh, 7, eui_msg_hover ? eui_th.accent_hover : eui_th.accent);
     eui_drawtext(bx + (bw - eui_textwidth("OK", 1)) / 2, by + (bh - eui_texth(1)) / 2, "OK", eui_th.accent_text, 1);
@@ -2762,8 +2820,13 @@ static void eui_stoptimer(int t) { if (t >= 1 && t <= EASYUI_MAX_TIMERS) eui_tim
 static void eui_messagebox(const char* title, const char* text) {
     eui_copy(eui_msg_title, title, (int)sizeof eui_msg_title);
     eui_copy(eui_msg_text, text, (int)sizeof eui_msg_text);
+    eui_msg_kind = -1;
     eui_msg_active = 1; eui_msg_hover = 0; eui_open = 0; eui_pressed = 0;
     eui_dirty = 1;
+}
+static void eui_alert(int kind, const char* title, const char* text) {
+    eui_messagebox(title, text);
+    eui_msg_kind = kind < EASYUI_ALERT_MESSAGE || kind > EASYUI_ALERT_CRASH ? EASYUI_ALERT_MESSAGE : kind;
 }
 
 static uint32_t* eui_pixels(void) { return eui_px; }
@@ -2882,7 +2945,7 @@ const easyui_api_t easyui = {
     eui_setradius, eui_setpadding, eui_copystyle, eui_drawtextfont, eui_textwidthfont,
     eui_setlook, eui_getlook,
     eui_pickfile, eui_pickfolder, eui_savefile, eui_pickedpath,
-    eui_mouse_api
+    eui_mouse_api, eui_alert, eui_alerticon
 };
 
 #endif /* EASYUI_NO_IMPLEMENTATION */

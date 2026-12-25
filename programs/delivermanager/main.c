@@ -243,7 +243,7 @@ static int server_password(const dlr_server* srv, const char** out) {
     const char* pw = easyui.gettext(w_password);
     *out = pw[0] ? pw : 0;
     if (srv->needs_password && !*out) {
-        easyui.messagebox("Password needed",
+        easyui.alert(EASYUI_ALERT_WARNING, "Password needed",
                           "This server needs a password. Type it in the password box first.");
         easyui.setfocus(w_password);
         return 0;
@@ -416,10 +416,10 @@ static void job_install(void) {
     fmt_t f = { {0}, 0 };
     if (ok) {
         f_s(f_s(f_s(&f, "'"), name), "' is installed.");
-        easyui.messagebox("Installed", f.text);
+        easyui.alert(EASYUI_ALERT_MESSAGE, "Installed", f.text);
     } else {
         f_s(f_s(f_s(&f, "'"), name), "' was not installed. The log says why.");
-        easyui.messagebox("Install failed", f.text);
+        easyui.alert(EASYUI_ALERT_ERROR, "Install failed", f.text);
     }
 }
 
@@ -583,7 +583,7 @@ static void on_new_manifest(int v) {
     if (g_busy) return;
     const char* dir = easyui.gettext(w_folder);
     if (!dir[0]) {
-        easyui.messagebox("Folder needed", "Type the folder that holds the package's files first.");
+        easyui.alert(EASYUI_ALERT_WARNING, "Folder needed", "Type the folder that holds the package's files first.");
         easyui.setfocus(w_folder);
         return;
     }
