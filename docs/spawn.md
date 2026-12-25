@@ -109,6 +109,49 @@ long mos_spawn(const char* path, const char* const* argv);
 `mos_spawn_ex` with only a path and an argv (NULL-terminated, or NULL).
 Environment, working directory and output are inherited.
 
+## `mos_spawn_pipe`
+
+```c
+long mos_spawn_pipe(const mos_spawn_opts_t* o);
+```
+
+`mos_spawn_ex`, but what the child prints goes into a pipe that the caller
+reads with [`mos_spawn_read`](#mos_spawn_read) while the child runs. stdout
+and stderr share it, in order; one that `stdout_path` or `stderr_path` names
+a file for goes to that file instead. Children of the child print into the
+same pipe.
+
+The pipe holds 16 KiB. A child that prints faster than the caller reads
+waits, so keep reading until `mos_spawn_read` returns 0.
+
+**Returns** the same as `mos_spawn_ex`.
+
+## `mos_spawn_read`
+
+```c
+long mos_spawn_read(long pid, void* buffer, size_t size);
+```
+
+Takes what a child started with `mos_spawn_pipe` has printed so far. It
+never sleeps.
+
+**Returns** the number of bytes; `SYS_ERR_AGAIN` while there is nothing to
+read and the child still runs; 0 once it has ended and everything was read;
+`SYS_ERR_NOTFOUND` when `pid` is not such a child. `mos_waitpid` closes the
+pipe, so call it after the 0.
+
+```c
+mos_spawn_opts_t o = { "0:/programs/tool.run", argv, NULL, NULL, NULL, NULL, 0 };
+long pid = mos_spawn_pipe(&o);
+char part[512];
+for (long n; pid > 0 && (n = mos_spawn_read(pid, part, sizeof part)) != 0;) {
+    if (n == SYS_ERR_AGAIN) { mos_sleep(20); continue; }
+    if (n < 0) break;
+    mos_write(1, part, n);
+}
+if (pid > 0) mos_waitpid(pid, NULL, 0);
+```
+
 ## `mos_waitpid`
 
 ```c
@@ -172,8 +215,9 @@ int64_t  mos_time_unix(void);
 ## System calls
 
 `SYS_SPAWN` (53): `rdi` = a `syscall_spawn_t*` (`size`, `path`, `argv`,
-`argc`, `envp`, `cwd`, `stdout_path`, `stderr_path`, `flags` which must be
-0). `SYS_WAIT` (54): `rdi` = pid (`SYS_WAIT_ANY` = 0), `rsi` = flags
+`argc`, `envp`, `cwd`, `stdout_path`, `stderr_path`, `flags`: 0 or
+`SYS_SPAWN_PIPE`). `SYS_SPAWN_READ` (57): `rdi` = pid, `rsi` = buffer,
+`rdx` = its size. `SYS_WAIT` (54): `rdi` = pid (`SYS_WAIT_ANY` = 0), `rsi` = flags
 (`SYS_WAIT_NOHANG`), `rdx` = a `syscall_wait_t*` or NULL
 (`exit_code`, `flags` with `SYS_WAIT_CRASHED` / `SYS_WAIT_KILLED`,
 `crash_vector`). `SYS_CHDIR` (52), `SYS_STAT` (50), `SYS_RENAME` (51) and

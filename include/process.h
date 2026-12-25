@@ -72,7 +72,7 @@ typedef struct {
  * or a negative SYS_ERR_*: SYS_ERR_NOTFOUND (no such program, or `cwd` is
  * not a directory), SYS_ERR_INVAL (a bad pointer, too long or too many
  * arguments), SYS_ERR_GENERIC (could not create an output file / launch). */
-static inline long mos_spawn_ex(const mos_spawn_opts_t* o) {
+static inline long mos_spawn_flags(const mos_spawn_opts_t* o, uint64_t flags) {
     if (!o) return (long)SYS_ERR_INVAL;
     syscall_spawn_t r;
     r.size = sizeof(r);
@@ -84,15 +84,31 @@ static inline long mos_spawn_ex(const mos_spawn_opts_t* o) {
     r.cwd = o->cwd;
     r.stdout_path = o->stdout_path;
     r.stderr_path = o->stderr_path;
-    r.flags = 0;
+    r.flags = flags;
     r.stack_size = o->stack_size;
     return mos_spawn_raw(&r);
 }
+static inline long mos_spawn_ex(const mos_spawn_opts_t* o) { return mos_spawn_flags(o, 0); }
 
 /* mos_spawn_ex() with only a path and argv (NULL-terminated, or NULL). */
 static inline long mos_spawn(const char* path, const char* const* argv) {
     mos_spawn_opts_t o = { path, argv, NULL, NULL, NULL, NULL, 0 };
     return mos_spawn_ex(&o);
+}
+
+/* mos_spawn_ex(), with what the child prints (where `o` names no file for it)
+ * going into a pipe: read it with mos_spawn_read() while the child runs. */
+static inline long mos_spawn_pipe(const mos_spawn_opts_t* o) {
+    return mos_spawn_flags(o, SYS_SPAWN_PIPE);
+}
+
+/* Takes what a child started with mos_spawn_pipe() has printed so far; never sleeps.
+ * Returns the number of bytes, SYS_ERR_AGAIN while there is nothing and the
+ * child still runs, 0 once it has ended and everything was read. Then call
+ * mos_waitpid(), which closes the pipe. A child that prints faster than
+ * this is called waits. */
+static inline long mos_spawn_read(long pid, void* buffer, size_t size) {
+    return mos_syscall(SYS_SPAWN_READ, pid, (long)(uintptr_t)buffer, (long)size);
 }
 
 /* ------------------------------------------------------------- wait */

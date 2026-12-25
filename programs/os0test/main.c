@@ -472,6 +472,20 @@ static int child_relay(char** argv) {
     return (w == pid && r.exit_code == 7 && !r.crashed) ? 0 : 1;
 }
 
+/* More than the pipe's 16 KiB: numbered 64-byte lines, on both streams. */
+#define FLOOD_LINES 2000
+static int child_flood(void) {
+    char line[65];
+    for (int i = 0; i < FLOOD_LINES; i++) {
+        for (int k = 0; k < 63; k++) line[k] = (char)('a' + (i + k) % 26);
+        line[0] = (char)('0' + i / 1000 % 10); line[1] = (char)('0' + i / 100 % 10);
+        line[2] = (char)('0' + i / 10 % 10);   line[3] = (char)('0' + i % 10);
+        line[63] = '\n';
+        mos_syscall(SYS_WRITE, i % 3 ? 1 : 2, (long)(uintptr_t)line, 64);
+    }
+    return 5;
+}
+
 /* ---------------------------------------------------------------- VM children
  * Everything that is supposed to crash runs in a child, as
  * `--child vm_<mode>`. A child that survives its fault prints a line and
@@ -636,6 +650,7 @@ static int child_main(int argc, char** argv, char** envp) {
     if (streq(mode, "sleep")) { mos_sleep(arg); return 3; }
     if (streq(mode, "info")) return child_info(argc, argv, envp);
     if (streq(mode, "relay")) return child_relay(argv);
+    if (streq(mode, "flood")) return child_flood();
     if (streq(mode, "tls_hw")) return child_tls_hw();
     if (streq(mode, "tsc")) return child_tsc();
     if (streq(mode, "win_leak") || streq(mode, "win_crash")) {
@@ -1682,6 +1697,93 @@ static void test_spawn_crash_and_wait(void) {
     EXPECT(up == 6 && got_n == 6 && sum == 30 + 31 + 32 + 33 + 34 + 35, "spawn_burst_of_six", "up=%d collected=%d sum=%d", up, got_n, sum);
 }
 
+/* Reads a pipe until the child has ended; checks nothing itself. */
+static long drain(long pid, char* out, size_t cap, long* last) {
+    size_t got = 0;
+    long r;
+    uint64_t t0 = mos_clock_monotonic_ns();
+    for (;;) {
+        char spare[256];
+        int full = got >= cap;
+        r = mos_spawn_read(pid, full ? spare : out + got, full ? sizeof(spare) : cap - got);
+        if (r > 0) { if (!full) got += (size_t)r; continue; }
+        if (r != ERR(SYS_ERR_AGAIN)) break;
+        if (mos_clock_monotonic_ns() - t0 > 20000000000ull) break;
+        mos_sleep(2);
+    }
+    *last = r;
+    return (long)got;
+}
+
+static void test_spawn_pipe(void) {
+    stage("spawn_pipe");
+    static char out[FLOOD_LINES * 64 + 64];
+    mos_wait_result_t r;
+    long last;
+
+    /* output arrives while the child still runs, crash and all */
+    const char* const crash_argv[] = { g_self, "--child", "crash", NULL };
+    mos_spawn_opts_t o = { g_self, crash_argv, NULL, NULL, NULL, NULL, 0 };
+    long pid = mos_spawn_pipe(&o);
+    long n = pid > 0 ? drain(pid, out, sizeof(out) - 1, &last) : 0;
+    out[n] = 0;
+    long w = pid > 0 ? mos_waitpid(pid, 0, &r) : -1;
+    EXPECT(pid > 0 && last == 0 && has_line(out, "before-crash"), "pipe_crashed_child_output",
+           "spawn=%ld last=%ld (%s) got '%s'", pid, last, ename(last), out);
+    EXPECT(w == pid && r.crashed, "pipe_wait_reports_crash", "wait=%ld crashed=%d", w, r.crashed);
+    EXPECT_RET(mos_spawn_read(pid, out, 16), ERR(SYS_ERR_NOTFOUND), "pipe_read_after_wait_notfound");
+
+    /* the crash list knows it */
+    syscall_crash_info_t crash[SYS_CRASH_HISTORY];
+    long c = mos_task_crashes(crash, SYS_CRASH_HISTORY);
+    EXPECT(c >= 1 && crash[0].pid == (uint64_t)pid && crash[0].vector == 6 &&
+           (crash[0].flags & SYS_CRASH_IN_PROGRAM), "crash_list_newest_first",
+           "count=%ld pid=%lu vector=%u", c, (unsigned long)crash[0].pid, crash[0].vector);
+    EXPECT(c < 2 || crash[0].serial == crash[1].serial + 1, "crash_list_serials", "serials do not count");
+    EXPECT_RET(mos_task_crashes((syscall_crash_info_t*)(uintptr_t)8, 1), ERR(SYS_ERR_INVAL),
+               "crash_list_bad_pointer_inval");
+
+    /* eight times what the pipe holds: nothing lost, in order, both streams */
+    const char* const flood_argv[] = { g_self, "--child", "flood", NULL };
+    o.argv = flood_argv;
+    pid = mos_spawn_pipe(&o);
+    n = pid > 0 ? drain(pid, out, sizeof(out), &last) : 0;
+    int bad = -1;
+    for (int i = 0; i < FLOOD_LINES && bad < 0 && n == FLOOD_LINES * 64; i++) {
+        const char* l = out + i * 64;
+        if ((l[0] - '0') * 1000 + (l[1] - '0') * 100 + (l[2] - '0') * 10 + l[3] - '0' != i || l[63] != '\n') bad = i;
+    }
+    w = pid > 0 ? mos_waitpid(pid, 0, &r) : -1;
+    EXPECT(n == FLOOD_LINES * 64 && bad < 0 && last == 0, "pipe_flood_complete_in_order",
+           "read %ld of %d bytes, bad line %d, last %ld", n, FLOOD_LINES * 64, bad, last);
+    EXPECT(w == pid && r.exit_code == 5, "pipe_flood_exit_code", "wait=%ld exit=%d", w, r.exit_code);
+
+    /* ended while it waits for room in a full pipe (Ctrl+C on a noisy program) */
+    pid = mos_spawn_pipe(&o);
+    mos_sleep(300);
+    EXPECT_RET(mos_waitpid(pid, MOS_WAIT_NOHANG, NULL), ERR(SYS_ERR_AGAIN), "pipe_full_writer_waits");
+    long k = mos_task_end((uint64_t)pid);
+    w = mos_waitpid(pid, 0, &r);
+    EXPECT(k == 0 && w == pid && r.killed, "pipe_kill_blocked_writer", "end=%ld wait=%ld killed=%d", k, w, r.killed);
+
+    /* a child of the child writes to the same pipe */
+    const char* const relay_argv[] = { g_self, "--child", "relay", NULL };
+    o.argv = relay_argv;
+    pid = mos_spawn_pipe(&o);
+    n = pid > 0 ? drain(pid, out, sizeof(out) - 1, &last) : 0;
+    out[n] = 0;
+    w = mos_waitpid(pid, 0, &r);
+    EXPECT(w == pid && strstr(out, "relay-done") && strstr(out, "inherit"), "pipe_inherited_by_grandchild",
+           "wait=%ld got '%s'", w, out);
+
+    /* not a pipe, not a child, bad pointers */
+    pid = spawn_child("sleep", "50", NULL, NULL, NULL, NULL);
+    EXPECT_RET(mos_spawn_read(pid, out, 16), ERR(SYS_ERR_NOTFOUND), "pipe_read_without_pipe_notfound");
+    mos_waitpid(pid, 0, NULL);
+    EXPECT_RET(mos_spawn_read(999999, out, 16), ERR(SYS_ERR_NOTFOUND), "pipe_read_unknown_pid_notfound");
+    EXPECT_RET(mos_spawn_read(pid, (void*)(uintptr_t)8, 16), ERR(SYS_ERR_INVAL), "pipe_read_bad_pointer_inval");
+}
+
 static void test_spawn_errors(void) {
     stage("spawn_errors");
     mos_spawn_opts_t o;
@@ -1695,7 +1797,7 @@ static void test_spawn_errors(void) {
     memset(&req, 0, sizeof(req));
     req.size = sizeof(req);
     req.path = g_self;
-    req.flags = 1;
+    req.flags = 2;
     EXPECT_RET(mos_spawn_raw(&req), ERR(SYS_ERR_INVAL), "spawn_nonzero_flags_inval");
     req.flags = 0;
     req.size = 8;
@@ -4674,6 +4776,7 @@ int main(int argc, char** argv, char** envp) {
     test_spawn_basic();
     test_tsc();
     test_spawn_crash_and_wait();
+    test_spawn_pipe();
     test_spawn_errors();
     test_bad_pointers();
     test_bad_pointers_2();

@@ -25,6 +25,7 @@ truth; these pages describe them as of SDK v1.1 and the kernel's
 | [System information](sysinfo.md) | `user_sysinfo.h` | CPU usage and features (AVX), RAM, heap, cores, uptime, processes |
 | [Packages](packages.md) | `minimalos.h` | `.mpkg` archives: unzip, zip, inspect |
 | [Device managers](managers.md) | `x86_64/user_managers.h` | GPU, audio, storage and USB manager calls |
+| [Pop-ups](popup.md) | `popup.h` | Message, warning, error and crash pop-ups in a window of their own; the automatic crash pop-up; which programs crashed |
 | [Text in your own pixels](font.md) | `font.h` | `draw_text` / `text_width`: smooth Inter text (bitmap fallback) in any pixel buffer |
 | [FarcadeGL 3D](farcadegl.md) | `farcadegl.h`, `fgpu_abi.h` | GPU-backed 3D: buffers, vertex layouts, shaders, textures, blending, drawing into a window or the screen |
 | [FGSL shading language](fgsl.md) | `fglsl.h` | The GLSL-style language FarcadeGL shaders are written in, and its compiler |
