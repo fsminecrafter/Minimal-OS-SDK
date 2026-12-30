@@ -259,6 +259,35 @@ while (mos_window_next_event(id, &ev) == SYS_SUCCESS) {
 }
 ```
 
+## `mos_window_wait_event`
+
+```c
+uint64_t mos_window_wait_event(uint32_t id, uint32_t timeout_ms);
+```
+
+Sleeps until the window has an event, without using the processor.
+
+| Parameter | Description |
+| --- | --- |
+| `id` | Window, or `0` for any window of this program |
+| `timeout_ms` | How long at most, up to `SYSCALL_WINDOW_MAX_WAIT_MS` (60000) |
+
+**Returns** `SYS_SUCCESS` when there is an event (take it with
+`mos_window_next_event`), `SYS_ERR_AGAIN` when the time was up.
+
+**Example**
+
+```c
+for (;;) {
+    while (mos_window_next_event(id, &ev) == SYS_SUCCESS) handle(&ev);
+    if (changed) draw();
+    mos_window_wait_event(id, 60000);
+}
+```
+
+Do not `mos_sleep(16)` in a loop instead: a dozen open programs that do so
+keep the processor busy all the time.
+
 ## `mos_window_dispatch_events`
 
 ```c

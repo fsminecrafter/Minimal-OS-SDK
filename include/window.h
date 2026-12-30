@@ -236,6 +236,25 @@ static inline uint64_t mos_window_next_event(uint32_t id,
     return mos_window_call(&request);
 }
 
+/* Sleeps until the window (0: any window this program created) has an event
+ * to read, at most `timeout_ms`. Use it instead of mos_sleep() in the main
+ * loop: an idle program then uses no processor time and still answers at
+ * once. SYS_SUCCESS or SYS_ERR_TIMEDOUT; read with mos_window_next_event(). */
+static inline uint64_t mos_window_wait_event(uint32_t id, uint32_t timeout_ms) {
+    syscall_window_request_t request =
+        mos_window_request(SYS_WINDOW_WAIT_EVENT, id);
+    request.capacity = timeout_ms;
+    uint64_t result = mos_window_call(&request);
+    if (result == SYS_ERR_INVAL) {          /* a kernel without it: poll */
+        __asm__ volatile("int $0x80" : "=a"(result)
+                         : "a"((uint64_t)SYS_SLEEP),
+                           "D"((uint64_t)(timeout_ms < 16u ? timeout_ms : 16u))
+                         : "rcx", "r11", "memory", "cc");
+        return SYS_ERR_TIMEDOUT;
+    }
+    return result;
+}
+
 static inline uint64_t mos_window_dispatch_events(
         uint32_t id, const mos_window_callbacks_t* callbacks) {
     if (!callbacks) return SYS_ERR_INVAL;

@@ -40,6 +40,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include "window.h"
+#include "clipboard.h"
 #include "minimalos.h"
 #include "stdlib.h"
 #include "string.h"
@@ -69,10 +70,14 @@ enum {
     EASYUI_ONBLUR,        /* it lost keyboard focus */
     EASYUI_ONKEY,         /* a key was pressed while it had focus */
     EASYUI_ONDRAW,        /* canvas: draw your content now */
-    EASYUI_ONFRAME,       /* window: once per frame, about 60 times a second */
+    EASYUI_ONFRAME,       /* window: once per frame, about 60 times a second.
+                             Keeps the program busy: set it only while
+                             something moves, and take it off with a 0 */
     EASYUI_ONCLOSE,       /* window: the close button was clicked */
     EASYUI_ONRESIZE,      /* window: it changed size */
     EASYUI_ONWHEEL,       /* canvas: mouse wheel over it; value: +1 up, -1 down */
+    EASYUI_ONMOUSE,       /* canvas: the pointer moved over it, or while it
+                             was pressed; or a button changed. value: buttons */
     EASYUI_EVENT_COUNT
 };
 
@@ -93,6 +98,7 @@ enum {
 #define ONWHEEL   EASYUI_ONWHEEL
 #define ONCLOSE   EASYUI_ONCLOSE
 #define ONRESIZE  EASYUI_ONRESIZE
+#define ONMOUSE   EASYUI_ONMOUSE
 #endif
 
 /* Widget kinds, as returned by easyui.type(). */
@@ -100,8 +106,31 @@ enum {
     EASYUI_NONE = 0, EASYUI_BUTTON, EASYUI_LABEL, EASYUI_SLIDER,
     EASYUI_CHECKBOX, EASYUI_RADIO, EASYUI_TOGGLE, EASYUI_TEXTINPUT,
     EASYUI_PROGRESS, EASYUI_DROPDOWN, EASYUI_LISTBOX, EASYUI_PANEL,
-    EASYUI_IMAGE, EASYUI_CANVAS, EASYUI_SEPARATOR
+    EASYUI_IMAGE, EASYUI_CANVAS, EASYUI_SEPARATOR, EASYUI_TOOLBAR,
+    EASYUI_STARTPAGE
 };
+
+/* Icons for addtool(), seticon(), createstartpage() and drawicon(). */
+enum {
+    EASYUI_ICON_NONE = 0, EASYUI_ICON_NEW, EASYUI_ICON_OPEN, EASYUI_ICON_SAVE,
+    EASYUI_ICON_UNDO, EASYUI_ICON_REDO, EASYUI_ICON_CUT, EASYUI_ICON_COPY,
+    EASYUI_ICON_PASTE, EASYUI_ICON_TRASH, EASYUI_ICON_SEARCH,
+    EASYUI_ICON_ZOOMIN, EASYUI_ICON_ZOOMOUT, EASYUI_ICON_FIT,
+    EASYUI_ICON_PLUS, EASYUI_ICON_MINUS, EASYUI_ICON_CLOSE,
+    EASYUI_ICON_CHECK, EASYUI_ICON_BACK, EASYUI_ICON_FORWARD,
+    EASYUI_ICON_DOWN, EASYUI_ICON_REFRESH, EASYUI_ICON_PLAY,
+    EASYUI_ICON_PAUSE, EASYUI_ICON_STOP, EASYUI_ICON_PREVIOUS,
+    EASYUI_ICON_NEXT, EASYUI_ICON_VOLUME, EASYUI_ICON_BRUSH,
+    EASYUI_ICON_ERASER, EASYUI_ICON_FILL, EASYUI_ICON_IMAGE,
+    EASYUI_ICON_FILM, EASYUI_ICON_MUSIC, EASYUI_ICON_TEXT, EASYUI_ICON_CODE,
+    EASYUI_ICON_SETTINGS, EASYUI_ICON_INFO, EASYUI_ICON_CLOCK,
+    EASYUI_ICON_DIVIDE, EASYUI_ICON_EQUALS, EASYUI_ICON_BACKSPACE,
+    EASYUI_ICON_REPLACE, EASYUI_ICON_LIST,
+    EASYUI_ICON_COUNT
+};
+
+/* Height of the bar createtoolbar() puts at the top of the window. */
+#define EASYUI_TOOLBAR_HEIGHT 44
 
 /* Button styles for setstyle(). */
 enum { EASYUI_PRIMARY = 0, EASYUI_SECONDARY, EASYUI_DANGER, EASYUI_FLAT };
@@ -276,6 +305,31 @@ typedef struct {
     /* --- alerts: a messagebox with an icon (EASYUI_ALERT_*) --- */
     void (*alert)(int kind, const char* title, const char* text);
     void (*drawalerticon)(int kind, int x, int y, int size);
+    /* --- main loop of your own: sleep until update() has something to do,
+     * at most max_ms (run() does this by itself) --- */
+    void (*wait)(int max_ms);
+    /* --- toolbar and start page --- */
+    easyui_widget (*createtoolbar)(void);
+    easyui_widget (*addtool)(easyui_widget toolbar, int icon, const char* text, easyui_callback clicked);
+    void (*addtotoolbar)(easyui_widget toolbar, easyui_widget w);
+    void (*addtoolgap)(easyui_widget toolbar);
+    easyui_widget (*createstartpage)(int icon, const char* title, const char* text, const char* button);
+    /* --- icons --- */
+    void (*seticon)(easyui_widget w, int icon);
+    void (*drawicon)(int icon, int x, int y, int size, uint32_t argb);
+    /* --- text inputs: select everything in one --- */
+    void (*selectall)(easyui_widget w);
+    /* --- a question with two answers and Cancel. done gets 1 (yes), 0 (no)
+     * or -1 (cancel, Esc). A no of NULL leaves just yes and Cancel --- */
+    void (*ask)(const char* title, const char* text, const char* yes, const char* no, easyui_callback done);
+    /* 1 = the Tab key goes to the window's ONKEY while no widget has the
+     * focus, as an editor needs it. */
+    void (*keeptab)(int on);
+    /* Whether the window has the keyboard. */
+    int (*active)(void);
+    /* In a timer: nothing changed, so the window need not be drawn again
+     * because of it. */
+    void (*unchanged)(void);
 } easyui_api_t;
 
 #ifdef __cplusplus
@@ -420,6 +474,11 @@ typedef struct {
     char placeholder[64];
     int32_t value, min, max, step, group;
     int32_t scroll, cursor, maxlength, item_hover;
+    int32_t select;             /* text input: the selection's other end */
+    int32_t icon;
+    int32_t bar, bar_order;     /* the toolbar it is on, and its place there */
+    uint8_t bar_right, compact; /* right of the gap; label hidden: no room */
+    char* note;                 /* start page: the line under the title */
     uint32_t color;
     /* Style: 0 / unset means "the window's default, else the theme". */
     int32_t font, font_px;
@@ -434,6 +493,8 @@ typedef struct {
 } eui_widget_t;
 
 typedef struct { int32_t interval, next; easyui_callback fn; } eui_timer_t;
+
+typedef struct { int32_t x, y, w, h; } eui_rect_t;
 
 static eui_widget_t eui_w[EASYUI_MAX_WIDGETS + 1];   /* [0] is the window */
 static eui_timer_t eui_timers[EASYUI_MAX_TIMERS];
@@ -453,9 +514,19 @@ static int eui_settings_window_bg;
 static int eui_glass;           /* the window background is see-through */
 static int eui_caret_on;
 static long eui_caret_time;
+static int eui_ring;            /* the focus came from the keyboard: show it */
+static int eui_active = 1;      /* the window has the keyboard */
+static int eui_same;            /* a timer said that nothing changed */
+static int eui_threads;         /* another thread changes widgets: look often */
+static long eui_hover_time;     /* when the pointer reached eui_hover */
+static int eui_tip;             /* its tooltip is showing */
 static int32_t eui_cx0, eui_cy0, eui_cx1, eui_cy1;   /* clip rectangle */
 static int eui_msg_active, eui_msg_hover, eui_msg_kind = -1;   /* kind -1: no icon */
 static char eui_msg_title[64], eui_msg_text[256];
+/* The buttons, from the right: [0] the main one, then no and Cancel. */
+static char eui_msg_label[3][24];
+static int eui_msg_value[3], eui_msg_count;
+static easyui_callback eui_msg_done;
 
 /* ---------------------------------------------------------------------
  *  Colours and theme
@@ -805,6 +876,8 @@ static void eui_thickline(int x1, int y1, int x2, int y2, int t, uint32_t c) {
 /* The outline font for a text size, or NULL to use the bitmap font. Size 1
  * is 12 px regular, size 2 and up 8*size px medium, as in mosWM, unless the
  * current style (eui_tfont, eui_tpx) names a font or a pixel size. */
+#include "easyui_icons.h"
+
 static ttrend_outline_font_t* eui_ttf(int size) {
     int want = size >= 2 ? 1 : 0;
     ttrend_outline_font_t* f = 0;
@@ -1097,7 +1170,7 @@ static int eui_focusable(int id) {
     if (!eui_valid(id) || !eui_w[id].visible || !eui_w[id].enabled) return 0;
     int t = eui_w[id].type;
     return t == EASYUI_BUTTON || t == EASYUI_SLIDER || t == EASYUI_CHECKBOX || t == EASYUI_RADIO ||
-           t == EASYUI_TOGGLE || t == EASYUI_TEXTINPUT || t == EASYUI_DROPDOWN || t == EASYUI_LISTBOX;
+           t == EASYUI_TOGGLE || t == EASYUI_TEXTINPUT || t == EASYUI_DROPDOWN || t == EASYUI_LISTBOX || t == EASYUI_STARTPAGE;
 }
 
 static void eui_fire(int id, int event, int value) {
@@ -1109,7 +1182,8 @@ static void eui_fire(int id, int event, int value) {
     eui_cur = id;
     fn(value);
     eui_cur = prev;
-    eui_dirty = 1;
+    /* a canvas that is drawing must not ask for the next drawing */
+    if (event != EASYUI_ONMOUSE && event != EASYUI_ONDRAW) eui_dirty = 1;
 }
 
 static void eui_set_focus(int id) {
@@ -1117,6 +1191,7 @@ static void eui_set_focus(int id) {
     if (id == eui_focus) return;
     int old = eui_focus;
     eui_focus = id;
+    if (eui_valid(old)) eui_w[old].select = eui_w[old].cursor;
     if (eui_open && eui_open != id) eui_open = 0;
     eui_caret_on = 1; eui_caret_time = mos_uptime();
     eui_dirty = 1;
@@ -1147,9 +1222,68 @@ static void eui_select_radio(int id) {
     eui_change(id, 1);
 }
 
+/* Where the parts of a start page are: its button, then a row per item. */
+typedef struct { int32_t icon, icon_y, title_y, text_y, text_w, text_h, rows; eui_rect_t button, row; } eui_start_t;
+
+static int32_t eui_boxlines(const char* s, int32_t w, int size) {
+    int32_t lines = 0;
+    while (s && *s) {
+        s += eui_fit(s, w, size);
+        if (*s == ' ' || *s == '\n') s++;
+        lines++;
+    }
+    return lines;
+}
+
+static eui_start_t eui_start_layout(const eui_widget_t* e) {
+    eui_start_t L;
+    memset(&L, 0, sizeof L);
+    int32_t cx = e->x + e->w / 2;
+    L.text_w = e->w - 48 < 420 ? e->w - 48 : 420;
+    L.text_h = eui_boxlines(e->note, L.text_w, 1) * eui_lineh(1);
+    int32_t title = eui_lineh(2) + 6, button = e->placeholder[0] ? 34 + 18 : 0;
+    int32_t need = title + L.text_h + button, row = eui_texth(1) + 18;
+    L.icon = e->icon && e->h >= need + 88 + 32 ? 72 : 0;
+    if (L.icon) need += L.icon + 16;
+    if (e->count) {
+        L.rows = (e->h - need - 24 - 32) / row;
+        if (L.rows > 6) L.rows = 6;
+        if (L.rows > e->count) L.rows = e->count;
+        if (L.rows < 0) L.rows = 0;
+        if (L.rows) need += 24 + L.rows * row;
+    }
+    int32_t y = e->y + (e->h - need) / 2;
+    if (y < e->y + 4) y = e->y + 4;
+    L.icon_y = y;
+    if (L.icon) y += L.icon + 16;
+    L.title_y = y; y += title;
+    L.text_y = y; y += L.text_h;
+    int32_t bw = eui_textwidth(e->placeholder, 1) + 44;
+    if (bw < 130) bw = 130;
+    L.button.x = cx - bw / 2; L.button.y = y + 18; L.button.w = button ? bw : 0; L.button.h = 34;
+    y += button;
+    L.row.w = e->w - 48 < 400 ? e->w - 48 : 400;
+    L.row.x = cx - L.row.w / 2; L.row.y = y + 24; L.row.h = row;
+    return L;
+}
+
+/* 0 its button, 1 .. its rows, -1 neither */
+static int eui_start_at(const eui_widget_t* e, int32_t x, int32_t y) {
+    eui_start_t L = eui_start_layout(e);
+    if (x >= L.button.x && x < L.button.x + L.button.w && y >= L.button.y && y < L.button.y + L.button.h) return 0;
+    if (x >= L.row.x && x < L.row.x + L.row.w && y >= L.row.y && y < L.row.y + L.rows * L.row.h)
+        return 1 + (y - L.row.y) / L.row.h;
+    return -1;
+}
+
 /* one click (mouse or keyboard) on a widget */
 static void eui_activate(int id) {
     eui_widget_t* e = &eui_w[id];
+    if (e->type == EASYUI_STARTPAGE && e->item_hover > 0) {
+        e->value = e->item_hover - 1;
+        eui_fire(id, EASYUI_ONCHANGE, e->value);
+        return;
+    }
     if (e->type == EASYUI_CHECKBOX || e->type == EASYUI_TOGGLE) eui_change(id, !e->value);
     else if (e->type == EASYUI_RADIO) eui_select_radio(id);
     if (!eui_valid(id)) return;
@@ -1179,11 +1313,36 @@ static void eui_list_scroll_to(eui_widget_t* e, int32_t index) {
 }
 
 /* the open dropdown's list, below (or above) the dropdown */
+/* How many rows of an open dropdown fit, on the side with more room. */
+static int32_t eui_dd_rows(eui_widget_t* e) {
+    int32_t below = eui_H - (e->y + e->h) - 8, above = e->y - 8;
+    int32_t fit = ((below > above ? below : above) - 4) / eui_row_h(e), rows = e->count < 8 ? e->count : 8;
+    if (rows > fit) rows = fit;
+    return rows < 1 ? 1 : rows;
+}
+
+static void eui_dd_scroll_to(eui_widget_t* e, int32_t index) {
+    int32_t rows = eui_dd_rows(e);
+    if (index < e->scroll) e->scroll = index;
+    if (index >= e->scroll + rows) e->scroll = index - rows + 1;
+    if (e->scroll < 0) e->scroll = 0;
+}
+
+static void eui_dd_open(int id) {
+    eui_widget_t* e = &eui_w[id];
+    if (!e->count) return;
+    eui_open = id;
+    e->item_hover = e->value;
+    e->scroll = 0;
+    eui_dd_scroll_to(e, e->value + 2 < e->count ? e->value + 2 : e->count - 1);
+    if (e->value >= 0) eui_dd_scroll_to(e, e->value);
+    eui_dirty = 1;
+}
+
 static int eui_dd_rect(int32_t* x, int32_t* y, int32_t* w, int32_t* h) {
     if (!eui_valid(eui_open)) return 0;
     eui_widget_t* e = &eui_w[eui_open];
-    int32_t rows = e->count < 8 ? e->count : 8;
-    if (rows < 1) rows = 1;
+    int32_t rows = eui_dd_rows(e);
     *x = e->x; *w = e->w; *h = rows * eui_row_h(e) + 4;
     *y = e->y + e->h + 2;
     if (*y + *h > eui_H && e->y - *h - 2 >= 0) *y = e->y - *h - 2;
@@ -1217,6 +1376,20 @@ static void eui_slider_drag(int id, int32_t mx, int32_t my) {
     eui_change(id, v);
 }
 
+/* The place in a text input nearest to window column `mx`. */
+static int32_t eui_text_at(eui_widget_t* e, int32_t mx) {
+    char shown[EASYUI_TEXT_MAX];
+    int32_t len = eui_shown(e, shown), target = mx - e->x - eui_pad(e, 8) + e->scroll, best = 0, dist = -1;
+    eui_use(e);
+    for (int32_t i = 0; i <= len; i++) {
+        int32_t d = eui_linew(shown, i, e->size) - target;
+        if (d < 0) d = -d;
+        if (dist < 0 || d < dist) { dist = d; best = i; }
+    }
+    eui_use(0);
+    return best;
+}
+
 static void eui_press(int id) {
     if (eui_open) {
         int32_t x, y, w, h;
@@ -1234,26 +1407,28 @@ static void eui_press(int id) {
         eui_dirty = 1;
         if (id == dd) { eui_pressed = 0; return; }
     }
+    eui_ring = 0;
+    if (eui_tip) { eui_tip = 0; eui_dirty = 1; }
     if (!id || !eui_w[id].enabled) { eui_set_focus(0); return; }
     eui_widget_t* e = &eui_w[id];
     eui_pressed = id;
-    eui_set_focus(eui_focusable(id) ? id : 0);
+    /* toolbar buttons leave the focus where the user is working */
+    if (!(e->bar && e->type == EASYUI_BUTTON) && e->type != EASYUI_TOOLBAR)
+        eui_set_focus(eui_focusable(id) ? id : 0);
     if (!eui_valid(id)) return;
     eui_fire(id, EASYUI_ONPRESS, 1);
     if (!eui_valid(id)) return;
     if (e->type == EASYUI_SLIDER) eui_slider_drag(id, eui_mx, eui_my);
-    else if (e->type == EASYUI_DROPDOWN) { eui_open = id; e->scroll = e->value > 7 ? e->value - 7 : 0; }
+    else if (e->type == EASYUI_DROPDOWN) eui_dd_open(id);
     else if (e->type == EASYUI_TEXTINPUT) {
-        char shown[EASYUI_TEXT_MAX];
-        int32_t len = eui_shown(e, shown), target = eui_mx - e->x - eui_pad(e, 8) + e->scroll, best = 0, dist = -1;
-        eui_use(e);
-        for (int32_t i = 0; i <= len; i++) {
-            int32_t d = eui_linew(shown, i, e->size) - target;
-            if (d < 0) d = -d;
-            if (dist < 0 || d < dist) { dist = d; best = i; }
+        long now = mos_uptime();
+        e->cursor = e->select = eui_text_at(e, eui_mx);
+        if (now - eui_last_click_time < 450 && eui_last_click_item == -1000 - id) {
+            /* a double click takes the word */
+            while (e->select > 0 && e->text[e->select - 1] != ' ') e->select--;
+            while (e->text[e->cursor] && e->text[e->cursor] != ' ') e->cursor++;
         }
-        eui_use(0);
-        e->cursor = best;
+        eui_last_click_time = now; eui_last_click_item = -1000 - id;
     } else if (e->type == EASYUI_LISTBOX) {
         int32_t row = (eui_my - e->y - 2) / eui_row_h(e) + e->scroll;
         if (row >= 0 && row < e->count) {
@@ -1272,7 +1447,12 @@ static void eui_release(int id) {
     eui_pressed = 0;
     if (!eui_valid(p)) return;
     eui_dirty = 1;
+    if (eui_w[p].type == EASYUI_CANVAS) eui_fire(p, EASYUI_ONMOUSE, (int)eui_buttons);
     eui_fire(p, EASYUI_ONRELEASE, 0);
+    if (eui_valid(p) && eui_w[p].type == EASYUI_STARTPAGE) {
+        /* only when it went down and up on the same button or row */
+        if (eui_w[p].item_hover < 0 || eui_start_at(&eui_w[p], eui_mx, eui_my) != eui_w[p].item_hover) return;
+    }
     if (eui_valid(p) && id == p && eui_w[p].enabled) eui_activate(p);
 }
 
@@ -1281,16 +1461,52 @@ static void eui_pick_mouse(int32_t x, int32_t y, int pressed);
 static void eui_pick_wheel(int32_t delta);
 static void eui_pick_key(int key, int mods);
 
+/* The message box: its frame, and button `i` from the right. */
+static eui_rect_t eui_msg_box(void) {
+    eui_rect_t b;
+    b.w = eui_W - 40 < 380 ? eui_W - 40 : 380; b.h = 170;
+    b.x = (eui_W - b.w) / 2; b.y = (eui_H - b.h) / 2;
+    return b;
+}
+static eui_rect_t eui_msg_button(int i) {
+    eui_rect_t b = eui_msg_box(), r;
+    int32_t right = b.x + b.w - 16;
+    for (int k = 0;; k++) {
+        r.w = eui_textwidth(eui_msg_label[k], 1) + 28;
+        if (r.w < 90) r.w = 90;
+        r.x = right - r.w; r.y = b.y + b.h - 46; r.h = 30;
+        if (k == i) return r;
+        right = r.x - 8;
+    }
+}
+static int eui_msg_at(int32_t x, int32_t y) {
+    for (int i = 0; i < eui_msg_count; i++) {
+        eui_rect_t r = eui_msg_button(i);
+        if (x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h) return i;
+    }
+    return -1;
+}
+static void eui_msg_close(int value) {
+    easyui_callback done = eui_msg_done;
+    eui_msg_active = 0;
+    eui_msg_done = 0;
+    eui_dirty = 1;
+    if (done) {
+        int prev = eui_cur;
+        eui_cur = 0;
+        done(value);
+        eui_cur = prev;
+    }
+}
+
 static void eui_mouse(int32_t x, int32_t y, uint32_t buttons) {
     int down = (buttons & 1u) != 0, was = (eui_buttons & 1u) != 0;
     eui_mx = x; eui_my = y; eui_buttons = buttons;
     if (eui_pick_active && !eui_msg_active) { eui_pick_mouse(x, y, down && !was); return; }
     if (eui_msg_active) {
-        int32_t bw = 90, bh = 30, mw = eui_W - 40 < 380 ? eui_W - 40 : 380, mh = 170;
-        int32_t bx = (eui_W + mw) / 2 - bw - 16, by = (eui_H + mh) / 2 - bh - 16;
-        int over = x >= bx && y >= by && x < bx + bw && y < by + bh;
+        int over = eui_msg_at(x, y);
         if (over != eui_msg_hover) { eui_msg_hover = over; eui_dirty = 1; }
-        if (!down && was && over) { eui_msg_active = 0; eui_dirty = 1; }
+        if (!down && was && over >= 0) eui_msg_close(eui_msg_value[over]);
         return;
     }
     if (eui_open) {
@@ -1300,8 +1516,10 @@ static void eui_mouse(int32_t x, int32_t y, uint32_t buttons) {
         if (row != eui_w[eui_open].item_hover) { eui_w[eui_open].item_hover = row; eui_dirty = 1; }
     }
     int hit = eui_hit(x, y);
-    if (eui_pressed && eui_w[eui_pressed].type == EASYUI_SLIDER) hit = eui_hover;   /* keep the hover while dragging */
+    if (eui_pressed && (eui_w[eui_pressed].type == EASYUI_SLIDER || eui_w[eui_pressed].type == EASYUI_TEXTINPUT))
+        hit = eui_hover;   /* keep the hover while dragging */
     if (hit != eui_hover) {
+        eui_hover_time = mos_uptime(); eui_tip = 0;
         int old = eui_hover;
         eui_hover = hit;
         if (eui_valid(old)) { eui_w[old].hovered = 0; eui_w[old].item_hover = -1; eui_fire(old, EASYUI_ONLEAVE, 0); }
@@ -1314,9 +1532,22 @@ static void eui_mouse(int32_t x, int32_t y, uint32_t buttons) {
         if (row >= e->count) row = -1;
         if (row != e->item_hover) { e->item_hover = row; eui_dirty = 1; }
     }
+    {
+        /* a canvas follows the pointer; while pressed also outside it */
+        int on = eui_pressed ? eui_pressed : hit;
+        if (eui_valid(on) && eui_w[on].type == EASYUI_CANVAS && !eui_open && was == down) eui_fire(on, EASYUI_ONMOUSE, (int)buttons);
+    }
+    if (eui_valid(hit) && eui_w[hit].type == EASYUI_STARTPAGE && !down) {
+        int at = eui_start_at(&eui_w[hit], x, y);
+        if (at != eui_w[hit].item_hover) { eui_w[hit].item_hover = at; eui_dirty = 1; }
+    }
     if (down && !was) eui_press(hit);
     else if (!down && was) eui_release(eui_hit(x, y));
     else if (down && eui_valid(eui_pressed) && eui_w[eui_pressed].type == EASYUI_SLIDER) eui_slider_drag(eui_pressed, x, y);
+    else if (down && eui_valid(eui_pressed) && eui_w[eui_pressed].type == EASYUI_TEXTINPUT) {
+        int32_t at = eui_text_at(&eui_w[eui_pressed], x);
+        if (at != eui_w[eui_pressed].cursor) { eui_w[eui_pressed].cursor = at; eui_dirty = 1; }
+    }
 }
 
 static void eui_wheel(int32_t delta) {
@@ -1327,7 +1558,7 @@ static void eui_wheel(int32_t delta) {
     if (e->type == EASYUI_CANVAS) { eui_fire(id, EASYUI_ONWHEEL, delta > 0 ? 1 : -1); return; }
     int steps = delta > 0 ? 1 : -1;
     if (e->type == EASYUI_LISTBOX || (e->type == EASYUI_DROPDOWN && eui_open)) {
-        int32_t rows = e->type == EASYUI_LISTBOX ? eui_list_rows(e) : 8;
+        int32_t rows = e->type == EASYUI_LISTBOX ? eui_list_rows(e) : eui_dd_rows(e);
         e->scroll -= steps;
         if (e->scroll > e->count - rows) e->scroll = e->count - rows;
         if (e->scroll < 0) e->scroll = 0;
@@ -1340,6 +1571,7 @@ static void eui_wheel(int32_t delta) {
 static char eui_ascii(int key, int mods) {
     int shift = (mods & SYSCALL_INPUT_MOD_SHIFT) != 0;
     int altgr = (mods & (1 << 3)) != 0;              /* SYSCALL_INPUT_MOD_ALTGR */
+    if (key >= 84 && key <= 99) return "/*-+\n1234567890."[key - 84] == '\n' ? 0 : "/*-+\n1234567890."[key - 84];   /* the number pad */
     if ((key >= 4 && key <= 56) || key == 100) {
         char k = (char)mos_syscall(SYS_USB, SYS_USB_KEY_TO_ASCII, (uint64_t)key,
                                    (uint64_t)((shift ? 0x02 : 0) | (altgr ? 0x40 : 0)));
@@ -1356,33 +1588,98 @@ static char eui_ascii(int key, int mods) {
     return 0;
 }
 
+/* One line of editable text: `cursor`, and `select` the selection's other
+ * end (the same place: nothing is selected). */
+static int eui_edit_drop(char* t, int32_t* cursor, int32_t* select) {   /* the selection */
+    int32_t a = *cursor < *select ? *cursor : *select, b = *cursor < *select ? *select : *cursor;
+    if (a == b) return 0;
+    memmove(t + a, t + b, strlen(t + b) + 1u);
+    *cursor = *select = a;
+    return 1;
+}
+
+static int eui_edit_insert(char* t, int32_t max, int32_t* cursor, int32_t* select, const char* from, size_t n, const char* refuse) {
+    int changed = eui_edit_drop(t, cursor, select);
+    int32_t len = (int32_t)strlen(t);
+    for (size_t i = 0; i < n && len < max; i++) {
+        char c = from[i] == '\n' || from[i] == '\t' ? ' ' : from[i];
+        if (c < 32 || c > 126 || (refuse && strchr(refuse, c))) continue;
+        memmove(t + *cursor + 1, t + *cursor, (size_t)(len - *cursor + 1));
+        t[(*cursor)++] = c;
+        len++;
+        changed = 1;
+    }
+    *select = *cursor;
+    return changed;
+}
+
+/* Typing, moving, selecting (Shift), Ctrl+A / C / X / V. `max` characters at
+ * most, none of those in `refuse`; `hidden`: a password, which is not copied.
+ * 1 when the text changed. */
+static int eui_edit_key(char* t, int32_t max, int32_t* cursor, int32_t* select, int hidden, const char* refuse, int key, int mods) {
+    const int ctrl = (mods & SYSCALL_INPUT_MOD_CTRL) != 0, shift = (mods & SYSCALL_INPUT_MOD_SHIFT) != 0;
+    int32_t len = (int32_t)strlen(t), at;
+    if (*cursor > len) *cursor = len;
+    if (*select > len) *select = len;
+    int32_t a = *cursor < *select ? *cursor : *select, b = *cursor < *select ? *select : *cursor;
+    char c = eui_ascii(key, ctrl ? 0 : mods);
+    if (ctrl && !(mods & (SYSCALL_INPUT_MOD_ALT | SYSCALL_INPUT_MOD_ALTGR))) {
+        if (c == 'a') { *select = 0; *cursor = len; return 0; }
+        if (c == 'c' || c == 'x') {
+            if (a == b || hidden) return 0;
+            if (!mos_clipboard_set_n(t + a, (size_t)(b - a)) || c == 'c') return 0;
+            return eui_edit_drop(t, cursor, select);
+        }
+        if (c == 'v') {
+            size_t n;
+            char* text = mos_clipboard_get(&n);
+            int changed = text ? eui_edit_insert(t, max, cursor, select, text, n, refuse) : 0;
+            free(text);
+            return changed;
+        }
+        c = 0;
+    }
+    if (c) return eui_edit_insert(t, max, cursor, select, &c, 1, refuse);
+    if (key == EASYUI_KEY_BACKSPACE || key == EASYUI_KEY_DELETE) {
+        if (a == b) {
+            if (key == EASYUI_KEY_BACKSPACE && a > 0) *select = a - 1;
+            else if (key == EASYUI_KEY_DELETE && a < len) *select = a + 1;
+        }
+        return eui_edit_drop(t, cursor, select);
+    }
+    at = *cursor;
+    if (key == EASYUI_KEY_LEFT) {
+        if (a != b && !shift) at = a;
+        else if (at > 0) at--;
+        if (ctrl) while (at > 0 && t[at - 1] != ' ') at--;
+    } else if (key == EASYUI_KEY_RIGHT) {
+        if (a != b && !shift) at = b;
+        else if (at < len) at++;
+        if (ctrl) while (at < len && t[at] != ' ') at++;
+    } else if (key == EASYUI_KEY_HOME) at = 0;
+    else if (key == EASYUI_KEY_END) at = len;
+    else return 0;
+    *cursor = at;
+    if (!shift) *select = at;
+    return 0;
+}
+
 static void eui_text_key(int id, int key, int mods) {
     eui_widget_t* e = &eui_w[id];
-    int32_t len = (int32_t)strlen(e->text);
-    int changed = 0;
-    if (e->cursor > len) e->cursor = len;
-    char c = (mods & SYSCALL_INPUT_MOD_CTRL) ? 0 : eui_ascii(key, mods);
-    if (c) {
-        if (len < e->maxlength && len < EASYUI_TEXT_MAX - 1) {
-            memmove(e->text + e->cursor + 1, e->text + e->cursor, (size_t)(len - e->cursor + 1));
-            e->text[e->cursor++] = c;
-            changed = 1;
-        }
-    } else if (key == EASYUI_KEY_BACKSPACE && e->cursor > 0) {
-        memmove(e->text + e->cursor - 1, e->text + e->cursor, (size_t)(len - e->cursor + 1));
-        e->cursor--; changed = 1;
-    } else if (key == EASYUI_KEY_DELETE && e->cursor < len) {
-        memmove(e->text + e->cursor, e->text + e->cursor + 1, (size_t)(len - e->cursor));
-        changed = 1;
-    } else if (key == EASYUI_KEY_LEFT && e->cursor > 0) e->cursor--;
-    else if (key == EASYUI_KEY_RIGHT && e->cursor < len) e->cursor++;
-    else if (key == EASYUI_KEY_HOME) e->cursor = 0;
-    else if (key == EASYUI_KEY_END) e->cursor = len;
-    else if (key == EASYUI_KEY_ENTER) { eui_fire(id, EASYUI_ONSUBMIT, len); return; }
-    else if (key == EASYUI_KEY_ESCAPE) { eui_set_focus(0); return; }
+    if (key == EASYUI_KEY_ENTER) { eui_fire(id, EASYUI_ONSUBMIT, (int)strlen(e->text)); return; }
+    if (key == EASYUI_KEY_ESCAPE) { eui_set_focus(0); return; }
+    int32_t max = e->maxlength < EASYUI_TEXT_MAX - 1 ? e->maxlength : EASYUI_TEXT_MAX - 1;
+    int changed = eui_edit_key(e->text, max, &e->cursor, &e->select, e->password, 0, key, mods);
     eui_caret_on = 1; eui_caret_time = mos_uptime();
     eui_dirty = 1;
     if (changed) eui_fire(id, EASYUI_ONCHANGE, (int)strlen(e->text));
+}
+
+static void eui_selectall(easyui_widget id) {
+    if (!eui_valid(id) || eui_w[id].type != EASYUI_TEXTINPUT) return;
+    eui_w[id].select = 0;
+    eui_w[id].cursor = (int32_t)strlen(eui_w[id].text);
+    eui_dirty = 1;
 }
 
 static void eui_focus_next(int dir) {
@@ -1391,30 +1688,50 @@ static void eui_focus_next(int dir) {
         id += dir;
         if (id > EASYUI_MAX_WIDGETS) id = 1;
         if (id < 1) id = EASYUI_MAX_WIDGETS;
-        if (eui_focusable(id)) { eui_set_focus(id); return; }
+        if (eui_focusable(id)) { eui_ring = 1; eui_set_focus(id); eui_selectall(id); return; }
     }
 }
 
+static int eui_isactive(void) { return eui_active; }
+static void eui_unchanged(void) { eui_same = 1; }
+static int eui_own_tab;
+static void eui_keeptab(int on) { eui_own_tab = on; }
+
 static void eui_key(int key, int mods) {
     if (eui_msg_active) {
-        if (key == EASYUI_KEY_ENTER || key == EASYUI_KEY_ESCAPE || key == EASYUI_KEY_SPACE) { eui_msg_active = 0; eui_dirty = 1; }
+        if (key == EASYUI_KEY_ENTER || key == EASYUI_KEY_SPACE) eui_msg_close(eui_msg_value[0]);
+        else if (key == EASYUI_KEY_ESCAPE) eui_msg_close(eui_msg_value[eui_msg_count - 1]);
         return;
     }
     if (eui_pick_active) { eui_pick_key(key, mods); return; }
     int id = eui_focus;
     int value = key | (mods << 8);
-    if (key == EASYUI_KEY_TAB) { eui_focus_next((mods & SYSCALL_INPUT_MOD_SHIFT) ? -1 : 1); return; }
+    if (key == EASYUI_KEY_TAB && !(eui_own_tab && !eui_focus)) { eui_focus_next((mods & SYSCALL_INPUT_MOD_SHIFT) ? -1 : 1); return; }
     if (eui_valid(id)) {
         eui_widget_t* e = &eui_w[id];
         int t = e->type;
         int back = key == EASYUI_KEY_LEFT || key == EASYUI_KEY_DOWN;
         int fwd = key == EASYUI_KEY_RIGHT || key == EASYUI_KEY_UP;
         if (t == EASYUI_TEXTINPUT) eui_text_key(id, key, mods);
-        else if ((t == EASYUI_BUTTON || t == EASYUI_CHECKBOX || t == EASYUI_TOGGLE || t == EASYUI_RADIO) &&
+        else if ((t == EASYUI_BUTTON || t == EASYUI_CHECKBOX || t == EASYUI_TOGGLE || t == EASYUI_RADIO ||
+                  t == EASYUI_STARTPAGE) &&
                  (key == EASYUI_KEY_SPACE || key == EASYUI_KEY_ENTER)) {
+            if (t == EASYUI_STARTPAGE && !eui_ring) e->item_hover = 0;
+            eui_ring = 1;
             eui_fire(id, EASYUI_ONPRESS, 1);
             if (eui_valid(id)) eui_fire(id, EASYUI_ONRELEASE, 0);
             if (eui_valid(id)) eui_activate(id);
+        } else if (t == EASYUI_STARTPAGE && (key == EASYUI_KEY_UP || key == EASYUI_KEY_DOWN)) {
+            int32_t v = (e->item_hover < 0 ? 0 : e->item_hover) + (key == EASYUI_KEY_DOWN ? 1 : -1);
+            if (v >= 0 && v <= eui_start_layout(e).rows) e->item_hover = v;
+            eui_ring = 1;
+            eui_dirty = 1;
+        } else if (t == EASYUI_DROPDOWN && eui_open == id &&
+                   (key == EASYUI_KEY_UP || key == EASYUI_KEY_DOWN || key == EASYUI_KEY_HOME || key == EASYUI_KEY_END)) {
+            /* in the open list the keys only mark; Enter chooses */
+            int32_t v = key == EASYUI_KEY_HOME ? 0 : key == EASYUI_KEY_END ? e->count - 1
+                      : (e->item_hover < 0 ? e->value : e->item_hover) + (key == EASYUI_KEY_DOWN ? 1 : -1);
+            if (v >= 0 && v < e->count) { e->item_hover = v; eui_dd_scroll_to(e, v); eui_dirty = 1; }
         } else if (t == EASYUI_SLIDER && (back || fwd)) eui_change(id, e->value + (fwd ? e->step : -e->step));
         else if (t == EASYUI_SLIDER && key == EASYUI_KEY_HOME) eui_change(id, e->min);
         else if (t == EASYUI_SLIDER && key == EASYUI_KEY_END) eui_change(id, e->max);
@@ -1433,7 +1750,11 @@ static void eui_key(int key, int mods) {
             int32_t v = e->value + (key == EASYUI_KEY_DOWN ? 1 : -1);
             if (v >= 0 && v < e->count) { eui_change(id, v); if (eui_valid(id)) eui_list_scroll_to(e, v); }
         } else if (t == EASYUI_DROPDOWN && (key == EASYUI_KEY_SPACE || key == EASYUI_KEY_ENTER)) {
-            eui_open = eui_open ? 0 : id; eui_dirty = 1;
+            if (eui_open) {
+                int32_t v = e->item_hover;
+                eui_open = 0; eui_dirty = 1;
+                if (v >= 0 && v < e->count) eui_change(id, v);
+            } else eui_dd_open(id);
         } else if (t == EASYUI_LISTBOX && key == EASYUI_KEY_ENTER && e->value >= 0 && e->value < e->count)
             eui_fire(id, EASYUI_ONSUBMIT, e->value);
         else if (key == EASYUI_KEY_ESCAPE) { if (eui_open) { eui_open = 0; eui_dirty = 1; } else eui_set_focus(0); }
@@ -1519,6 +1840,7 @@ static void eui_aero_button(int x, int y, int w, int h, int r, int hover,
 
 static void eui_focus_ring(eui_widget_t* e, int32_t x, int32_t y, int32_t w, int32_t h, int32_t r) {
     (void)e;
+    if (!eui_ring) return;      /* clicked: the user knows where */
     if (eui_aero) {
         eui_strokeround(x - 2, y - 2, w + 4, h + 4, r + 2, 1, 0xC03399FFu);
         return;
@@ -1547,6 +1869,138 @@ static void eui_aero_row(int x, int y, int w, int h, int selected, int focused) 
     }
 }
 
+/* ---- toolbar ---- */
+#define EUI_TOOL_H 32
+#define EUI_TOOL_ICON 18
+
+/* Places what is on the toolbar: from the left, and what came after the gap
+ * against the right edge. Without room the last labels go first. */
+static void eui_layout_bar(int bar) {
+    eui_widget_t* b = &eui_w[bar];
+    int32_t order[EASYUI_MAX_WIDGETS], n = 0, left = 0, right = 0;
+    for (int id = 1; id <= EASYUI_MAX_WIDGETS; id++) {
+        if (!eui_w[id].used || eui_w[id].bar != bar || !eui_w[id].visible) continue;
+        int32_t at = n++;
+        while (at > 0 && eui_w[order[at - 1]].bar_order > eui_w[id].bar_order) { order[at] = order[at - 1]; at--; }
+        order[at] = id;
+    }
+    for (int32_t i = 0; i < n; i++) {
+        eui_widget_t* e = &eui_w[order[i]];
+        if (e->type == EASYUI_BUTTON) {
+            e->compact = 0;
+            e->h = EUI_TOOL_H;
+            eui_use(e);
+            e->w = (e->icon ? EUI_TOOL_ICON + 14 : 20) + (e->text[0] ? eui_textwidth(e->text, e->size) + (e->icon ? 9 : 0) : 0);
+            eui_use(0);
+        }
+        *(e->bar_right ? &right : &left) += e->w + 4;
+    }
+    for (int32_t i = n - 1; i >= 0 && left + right + 12 > b->w; i--) {
+        eui_widget_t* e = &eui_w[order[i]];
+        if (e->type != EASYUI_BUTTON || !e->icon || !e->text[0]) continue;
+        int32_t less = e->w - (EUI_TOOL_ICON + 14);
+        e->compact = 1;
+        e->w -= less;
+        *(e->bar_right ? &right : &left) -= less;
+    }
+    int32_t x = b->x + 8, rx = b->x + b->w - 4 - right;
+    if (rx < x + left) rx = x + left;
+    for (int32_t i = 0; i < n; i++) {
+        eui_widget_t* e = &eui_w[order[i]];
+        int32_t* at = e->bar_right ? &rx : &x;
+        e->x = *at;
+        e->y = b->y + (b->h - 1 - e->h) / 2;
+        *at += e->w + 4;
+    }
+}
+
+static void eui_paint_tool(eui_widget_t* e, int focus, int hover, int pressed) {
+    int on = e->value != 0;
+    uint32_t fg = eui_textcolor(e, e->enabled ? eui_th.text : eui_th.disabled_text);
+    int32_t r = eui_radius(e, eui_aero ? 3 : 6);
+    if (eui_aero && !eui_dark) {
+        if (e->enabled && (hover || on)) eui_aero_button(e->x, e->y, e->w, e->h, r, 1, pressed || on, 0, 0);
+    } else if (on) {
+        eui_fillroundrect(e->x, e->y, e->w, e->h, r, (eui_accent_of(e) & 0x00FFFFFFu) | (hover ? 0x70000000u : 0x50000000u));
+    } else if (hover) {
+        eui_fillroundrect(e->x, e->y, e->w, e->h, r, pressed ? eui_th.button_pressed : eui_th.button_hover);
+    }
+    if (focus) eui_focus_ring(e, e->x + 2, e->y + 2, e->w - 4, e->h - 4, r - 2);
+    int32_t x = e->x + (e->icon ? 7 : 10);
+    if (e->icon) {
+        eui_drawicon(e->icon, x, e->y + (e->h - EUI_TOOL_ICON) / 2, EUI_TOOL_ICON, fg);
+        x += EUI_TOOL_ICON + 8;
+    }
+    if (e->compact) return;
+    eui_clip(e->x, e->y, e->w - 2, e->h);
+    eui_drawtext(x, e->y + (e->h - eui_texth(e->size)) / 2, e->text, fg, e->size);
+}
+
+/* The label of a toolbar button that shows only its icon. */
+static int eui_wants_tip(void) {
+    return eui_valid(eui_hover) && eui_w[eui_hover].bar && eui_w[eui_hover].compact && eui_w[eui_hover].enabled;
+}
+static void eui_paint_tip(void) {
+    if (!eui_wants_tip()) return;
+    const eui_widget_t* e = &eui_w[eui_hover];
+    int32_t w = eui_textwidth(e->text, 1) + 16, h = eui_texth(1) + 12;
+    int32_t x = e->x + e->w / 2 - w / 2, y = e->y + e->h + 6;
+    if (x + w > eui_W - 4) x = eui_W - 4 - w;
+    if (x < 4) x = 4;
+    eui_fillroundrect(x - 1, y, w + 2, h + 2, 6, 0x30000000u);
+    eui_fillroundrect(x, y, w, h, 5, eui_solid(eui_th.text));
+    eui_drawtext(x + 8, y + 6, e->text, eui_solid(eui_dark || eui_liquid ? 0xFF1F2428u : 0xFFFFFFFFu), 1);
+}
+
+/* ---- start page ---- */
+static void eui_paint_start(eui_widget_t* e, int focus, int down) {
+    eui_start_t L = eui_start_layout(e);
+    int32_t cx = e->x + e->w / 2;
+    uint32_t acc = eui_accent_of(e);
+    if (e->background) eui_fillrect(e->x, e->y, e->w, e->h, e->background);
+    eui_clip(e->x, e->y, e->w, e->h);
+    if (L.icon) {
+        eui_fillcircle(cx, L.icon_y + L.icon / 2, L.icon / 2, (acc & 0x00FFFFFFu) | 0x30000000u);
+        eui_drawicon(e->icon, cx - 17, L.icon_y + L.icon / 2 - 17, 34, eui_dark || eui_liquid ? eui_mix(acc, 0xFFFFFFFFu, 60u) : acc);
+    }
+    eui_drawtext(cx - eui_textwidth(e->text, 2) / 2, L.title_y, e->text, eui_textcolor(e, eui_th.text), 2);
+    eui_textbox(cx - L.text_w / 2, L.text_y, L.text_w, L.text_h, e->note, eui_th.muted, 1, EASYUI_ALIGN_CENTER);
+    if (L.button.w) {
+        eui_rect_t b = L.button;
+        int hot = e->item_hover == 0;
+        uint32_t fg = eui_th.accent_text;
+        if (eui_aero && !eui_dark) { eui_aero_button(b.x, b.y, b.w, b.h, 3, hot, hot && down, 1, 0); fg = 0xFF000000u; }
+        else eui_fillroundrect(b.x, b.y, b.w, b.h, 7, hot && down ? eui_mix(acc, 0xFF000000u, 46u) : hot ? eui_mix(acc, 0xFFFFFFFFu, 36u) : acc);
+        if (focus && e->item_hover < 1) eui_focus_ring(e, b.x, b.y, b.w, b.h, 7);
+        eui_drawtext(b.x + (b.w - eui_textwidth(e->placeholder, 1)) / 2, b.y + (b.h - eui_texth(1)) / 2, e->placeholder, fg, 1);
+    }
+    for (int32_t i = 0; i < L.rows; i++) {
+        int32_t y = L.row.y + i * L.row.h, ty = y + (L.row.h - eui_texth(1)) / 2, nw;
+        const char* path = e->items[i];
+        const char* name = path;
+        for (const char* p = path; *p; p++) if (*p == '/' && p[1]) name = p + 1;
+        if (e->item_hover == i + 1) {
+            if (eui_aero && !eui_dark) eui_aero_row(L.row.x, y, L.row.w, L.row.h - 1, 0, 1);
+            else eui_fillroundrect(L.row.x, y, L.row.w, L.row.h - 1, 6, eui_th.button_hover);
+        }
+        eui_drawicon(e->icon, L.row.x + 9, y + (L.row.h - 17) / 2, 16, eui_th.muted);
+        nw = eui_textwidth(name, 1);
+        eui_clip(L.row.x, y, L.row.w - 8, L.row.h);
+        eui_drawtext(L.row.x + 34, ty, name, eui_th.text, 1);
+        if (name > path) {      /* the folder it is in, in grey after it */
+            char folder[EASYUI_TEXT_MAX];
+            int32_t n = (int32_t)(name - path) - 1, avail = L.row.w - 34 - nw - 28;
+            if (n > EASYUI_TEXT_MAX - 1) n = EASYUI_TEXT_MAX - 1;
+            memcpy(folder, path, (size_t)n);
+            folder[n] = '\0';
+            const char* shown = folder;
+            while (*shown && eui_textwidth(shown, 1) > avail) shown++;
+            if (avail > 40) eui_drawtext(L.row.x + L.row.w - 12 - eui_textwidth(shown, 1), ty, shown, eui_th.muted, 1);
+        }
+        eui_clip(e->x, e->y, e->w, e->h);
+    }
+}
+
 static void eui_paint_widget(int id) {
     eui_widget_t* e = &eui_w[id];
     int32_t x = e->x, y = e->y, w = e->w, h = e->h, sz = e->size;
@@ -1565,6 +2019,7 @@ static void eui_paint_widget(int id) {
         uint32_t fill = 0, fg = eui_th.text;
         int32_t r = eui_radius(e, aero ? 3 : h / 2 < 7 ? h / 2 : 7), pad = eui_pad(e, 8);
         radius = r;
+        if (e->bar) { eui_paint_tool(e, focus, hover, pressed); break; }
         if (aero && e->enabled && (e->style != EASYUI_FLAT || hover || bg)) {
             uint32_t base = bg ? bg : e->style == EASYUI_DANGER ? eui_th.danger
                           : e->style == EASYUI_PRIMARY && e->color ? acc : 0;
@@ -1595,6 +2050,13 @@ static void eui_paint_widget(int id) {
         fg = eui_textcolor(e, fg);
         if (focus) eui_focus_ring(e, x, y, w, h, r);
         eui_clip(x + 2, y, w - 4, h);
+        if (e->icon) {
+            int32_t is = th + 6, tw = e->text[0] ? eui_textwidth(e->text, sz) + 8 : 0;
+            int32_t ix = e->align == EASYUI_ALIGN_LEFT ? x + pad : x + (w - is - tw) / 2;
+            eui_drawicon(e->icon, ix, y + (h - is) / 2, is, fg);
+            eui_drawtext(ix + is + 8, y + (h - th) / 2, e->text, fg, sz);
+            break;
+        }
         eui_textbox(x + pad, y + (aero && pressed ? 1 : 0), w - 2 * pad, h, e->text, fg, sz, e->align);
         break;
     }
@@ -1737,6 +2199,7 @@ static void eui_paint_widget(int id) {
         char shown[EASYUI_TEXT_MAX];
         int32_t len = eui_shown(e, shown), avail = w - 2 * pad;
         if (e->cursor > len) e->cursor = len;
+        if (e->select > len) e->select = len;
         /* e->scroll is the pixel offset that keeps the caret in view */
         int32_t caret = eui_linew(shown, e->cursor, sz);
         if (caret - e->scroll > avail) e->scroll = caret - avail;
@@ -1745,7 +2208,12 @@ static void eui_paint_widget(int id) {
         if (e->scroll < 0) e->scroll = 0;
         int32_t ty = y + (h - th) / 2;
         eui_clip(x + pad - 2, y + 2, w - 2 * pad + 4, h - 4);
-        if (!len && !focus) eui_drawtext(x + pad, ty, e->placeholder, eui_th.muted, sz);
+        if (focus && e->select != e->cursor) {
+            int32_t from = eui_linew(shown, e->select < e->cursor ? e->select : e->cursor, sz);
+            int32_t to = eui_linew(shown, e->select < e->cursor ? e->cursor : e->select, sz);
+            eui_fillrect(x + pad - e->scroll + from, ty - 3, to - from, th + 6, (eui_th.accent & 0x00FFFFFFu) | 0x60000000u);
+        }
+        if (!len) eui_drawtext(x + pad, ty, e->placeholder, eui_th.muted, sz);
         else eui_drawline_text(x + pad - e->scroll, ty, shown, len, text, sz);
         if (focus && eui_caret_on)
             eui_fillrect(x + pad + caret - e->scroll, ty - 2, th > 20 ? 2 : 1, th + 4, aero ? text : acc);
@@ -1790,10 +2258,8 @@ static void eui_paint_widget(int id) {
             eui_fillroundrect(x, y, w, h, r, fill);
         }
         if (focus) eui_focus_ring(e, x, y, w, h, r);
-        int32_t cx = x + w - 16, cy = y + h / 2;
-        eui_drawline(cx - 4, cy - 2, cx, cy + 2, arrow); eui_drawline(cx, cy + 2, cx + 4, cy - 2, arrow);
-        eui_drawline(cx - 4, cy - 1, cx, cy + 3, arrow); eui_drawline(cx, cy + 3, cx + 4, cy - 1, arrow);
-        eui_clip(x + pad - 2, y, w - pad - 24, h);
+        eui_drawicon(EASYUI_ICON_DOWN, x + w - 24, y + (h - 14) / 2, 14, arrow);
+        eui_clip(x + pad - 2, y, w - pad - 28, h);
         eui_drawtext(x + pad, y + (h - th) / 2,
                      e->value >= 0 && e->value < e->count ? e->items[e->value] : e->text, text, sz);
         break;
@@ -1866,7 +2332,18 @@ static void eui_paint_widget(int id) {
         eui_clip(x, y, w, h);
         eui_fire(id, EASYUI_ONDRAW, 0);
         break;
+    case EASYUI_TOOLBAR:
+        if (bg) eui_fillrect(x, y, w, h, bg);
+        else if (aero && !eui_dark) eui_vgrad2(x, y, w, h, 0, 0xFFFDFEFFu, 0xFFEFF4FBu, 0xFFE3ECF7u, 0xFFDCE7F5u);
+        else eui_fillrect(x, y, w, h, eui_liquid ? 0x20FFFFFFu : eui_th.surface);
+        eui_fillrect(x, y + h - 1, w, 1, aero && !eui_dark ? 0xFFA0AFC3u : eui_th.border);
+        border = 0;
+        break;
+    case EASYUI_STARTPAGE:
+        eui_paint_start(e, focus, id == eui_pressed);
+        break;
     case EASYUI_SEPARATOR:
+        if (e->bar) { eui_fillrect(x + w / 2, y, 1, h, eui_th.border); border = 0; break; }
         eui_fillrect(x, y, w, 1, border ? bcol : aero ? 0xFFD5DFE5u : eui_th.border);
         if (aero && !border) eui_fillrect(x, y + 1, w, 1, 0xFFFFFFFFu);
         border = 0;
@@ -1895,15 +2372,21 @@ static void eui_paint_dropdown(void) {
         eui_fillroundrect(x + 1, y + 1, w - 2, h - 2, 6, e->background ? e->background : eui_solid(eui_th.surface));
     }
     uint32_t text = eui_textcolor(e, eui_th.text);
-    for (int32_t i = 0; i < 8 && i + e->scroll < e->count; i++) {
+    int32_t rows = eui_dd_rows(e), bar_w = e->count > rows ? 8 : 0;
+    for (int32_t i = 0; i < rows && i + e->scroll < e->count; i++) {
         int32_t idx = i + e->scroll, ry = y + 2 + i * rh;
         int hot = idx == e->item_hover;
-        if (hot && eui_aero) eui_fillrect(x + 2, ry, w - 4, rh, 0xFF3399FFu);
-        else if (hot) eui_fillroundrect(x + 3, ry, w - 6, rh, 5, eui_accent_of(e));
-        eui_clip(x + 4, ry, w - 8, rh);
+        if (hot && eui_aero) eui_fillrect(x + 2, ry, w - 4 - bar_w, rh, 0xFF3399FFu);
+        else if (hot) eui_fillroundrect(x + 3, ry, w - 6 - bar_w, rh, 5, eui_accent_of(e));
+        eui_clip(x + 4, ry, w - 34 - bar_w, rh);
         eui_drawtext(x + pad, ry + (rh - eui_texth(e->size)) / 2, e->items[idx], hot ? eui_th.accent_text : text, e->size);
-        if (idx == e->value) eui_fillrect(x + 4, ry + 6, 2, rh - 12, hot ? eui_th.accent_text : eui_accent_of(e));
         eui_clip_all();
+        if (idx == e->value) eui_drawicon(EASYUI_ICON_CHECK, x + w - 26 - bar_w, ry + (rh - 14) / 2, 14, hot ? eui_th.accent_text : eui_accent_of(e));
+    }
+    if (bar_w) {
+        int32_t track = h - 8, bar = track * rows / e->count;
+        if (bar < 16) bar = 16;
+        eui_fillroundrect(x + w - 8, y + 4 + (track - bar) * e->scroll / (e->count - rows), 4, bar, 2, eui_mix(eui_solid(eui_th.border), eui_th.muted, 120u));
     }
     eui_use(0);
 }
@@ -1958,9 +2441,8 @@ static void eui_alerticon(int kind, int32_t x, int32_t y, int32_t size) {
 }
 
 static void eui_paint_message(void) {
-    int32_t mw = eui_W - 40 < 380 ? eui_W - 40 : 380, mh = 170;
-    int32_t x = (eui_W - mw) / 2, y = (eui_H - mh) / 2;
-    int32_t bw = 90, bh = 30, bx = x + mw - bw - 16, by = y + mh - bh - 16;
+    eui_rect_t box = eui_msg_box();
+    int32_t mw = box.w, mh = box.h, x = box.x, y = box.y, by = y + mh - 46;
     int32_t in = eui_msg_kind < 0 ? 20 : 74;       /* text starts right of the icon */
     eui_use(0);
     eui_tpx = 0;      /* the window's font, at the message's own sizes */
@@ -1977,8 +2459,11 @@ static void eui_paint_message(void) {
         eui_drawtext(x + in, y + 18, eui_msg_title, 0xFF1E3287u, 2);
         eui_textbox(x + in, y + 48, mw - in - 20, mh - 110, eui_msg_text, 0xFF000000u, 1, EASYUI_ALIGN_LEFT);
         eui_clip_all();
-        eui_aero_button(bx, by, bw, bh, 3, eui_msg_hover, 0, 1, 0);
-        eui_drawtext(bx + (bw - eui_textwidth("OK", 1)) / 2, by + (bh - eui_texth(1)) / 2, "OK", 0xFF000000u, 1);
+        for (int i = 0; i < eui_msg_count; i++) {
+            eui_rect_t b = eui_msg_button(i);
+            eui_aero_button(b.x, b.y, b.w, b.h, 3, eui_msg_hover == i, 0, i == 0, 0);
+            eui_drawtext(b.x + (b.w - eui_textwidth(eui_msg_label[i], 1)) / 2, b.y + (b.h - eui_texth(1)) / 2, eui_msg_label[i], 0xFF000000u, 1);
+        }
         return;
     }
     eui_fillroundrect(x - 3, y - 1, mw + 6, mh + 8, 14, 0x30000000u);
@@ -1989,8 +2474,13 @@ static void eui_paint_message(void) {
     eui_drawtext(x + in, y + 18, eui_msg_title, eui_th.text, 2);
     eui_textbox(x + in, y + 48, mw - in - 20, mh - 110, eui_msg_text, eui_th.muted, 1, EASYUI_ALIGN_LEFT);
     eui_clip_all();
-    eui_fillroundrect(bx, by, bw, bh, 7, eui_msg_hover ? eui_th.accent_hover : eui_th.accent);
-    eui_drawtext(bx + (bw - eui_textwidth("OK", 1)) / 2, by + (bh - eui_texth(1)) / 2, "OK", eui_th.accent_text, 1);
+    for (int i = 0; i < eui_msg_count; i++) {
+        eui_rect_t b = eui_msg_button(i);
+        int hot = eui_msg_hover == i;
+        eui_fillroundrect(b.x, b.y, b.w, b.h, 7, i ? (hot ? eui_th.button_hover : eui_th.button) : hot ? eui_th.accent_hover : eui_th.accent);
+        eui_drawtext(b.x + (b.w - eui_textwidth(eui_msg_label[i], 1)) / 2, b.y + (b.h - eui_texth(1)) / 2, eui_msg_label[i],
+                     i ? eui_th.text : eui_th.accent_text, 1);
+    }
 }
 
 /* ---------------------------------------------------------------------
@@ -2015,14 +2505,25 @@ typedef struct {
     char filter[64];          /* "txt;md" */
     char name[64];
     char note[64];
+    char replace[64];         /* the user was told that this one exists */
     syscall_dirent_t* entries;
     int32_t count, scroll, selected, hover, hot, hot_place;
+    int32_t cursor, select;   /* in `name` */
     long last_click;
     int32_t last_item;
     easyui_callback done;
 } eui_pick_t;
 
 static eui_pick_t eui_pk;
+
+/* The name to save under, with the part before its ending selected: typing
+ * replaces just that. */
+static void eui_pk_setname(const char* name) {
+    eui_copy(eui_pk.name, name, 64);
+    eui_pk.select = 0;
+    eui_pk.cursor = (int32_t)strlen(eui_pk.name);
+    for (int32_t i = eui_pk.cursor - 1; i > 0; i--) if (eui_pk.name[i] == '.') { eui_pk.cursor = i; break; }
+}
 
 static void eui_pk_join(char* out, const char* dir, const char* name) {
     int n = 0;
@@ -2144,6 +2645,13 @@ static void eui_pk_accept(void) {
         if (!eui_pk.name[0]) { eui_copy(eui_pk.note, "Type a name first", 64); eui_dirty = 1; return; }
         eui_pk_join(eui_pk.result, eui_pk.dir, eui_pk.name);
         if (mos_is_dir(eui_pk.result) == 1) { eui_pk_load(eui_pk.result); eui_pk.name[0] = 0; return; }
+        if (mos_exists(eui_pk.result) == 1 && strcmp(eui_pk.name, eui_pk.replace)) {
+            /* the second press on the same name replaces the file */
+            eui_copy(eui_pk.replace, eui_pk.name, 64);
+            eui_copy(eui_pk.note, "It exists. Save again to replace it.", 64);
+            eui_dirty = 1;
+            return;
+        }
         eui_pk_finish(1);
     } else if (sel_dir) {
         eui_pk_join(path, eui_pk.dir, sel->name);
@@ -2155,7 +2663,6 @@ static void eui_pk_accept(void) {
 }
 
 /* --- layout --- */
-typedef struct { int32_t x, y, w, h; } eui_rect_t;
 typedef struct {
     eui_rect_t box, home, system, up, path, places, list, name, cancel, ok;
     int32_t row_h, rows;
@@ -2243,7 +2750,7 @@ static void eui_pick_mouse(int32_t x, int32_t y, int pressed) {
         eui_pk.last_item = row; eui_pk.last_click = now;
         eui_pk.selected = row;
         if (eui_pk.mode == EUI_PICK_SAVE && eui_pk.entries[row].type != SYSCALL_DIRENT_TYPE_DIR)
-            eui_copy(eui_pk.name, eui_pk.entries[row].name, 64);
+            eui_pk_setname(eui_pk.entries[row].name);
         eui_dirty = 1;
         if (dbl) {
             eui_pk.last_item = -1;
@@ -2278,7 +2785,7 @@ static void eui_pick_key(int key, int mods) {
             eui_pk.selected = v;
             eui_pk_scroll_to(v);
             if (eui_pk.mode == EUI_PICK_SAVE && eui_pk.entries[v].type != SYSCALL_DIRENT_TYPE_DIR)
-                eui_copy(eui_pk.name, eui_pk.entries[v].name, 64);
+                eui_pk_setname(eui_pk.entries[v].name);
         }
         return;
     }
@@ -2286,10 +2793,7 @@ static void eui_pick_key(int key, int mods) {
         if (key == EASYUI_KEY_BACKSPACE) eui_pk_up();
         return;
     }
-    int32_t len = (int32_t)strlen(eui_pk.name);
-    char c = (mods & SYSCALL_INPUT_MOD_CTRL) ? 0 : eui_ascii(key, mods);
-    if (key == EASYUI_KEY_BACKSPACE && len) eui_pk.name[len - 1] = '\0';
-    else if (c && c != '/' && c != ':' && c != '\\' && len < 63) { eui_pk.name[len] = c; eui_pk.name[len + 1] = '\0'; }
+    eui_edit_key(eui_pk.name, 63, &eui_pk.cursor, &eui_pk.select, 0, "/:\\", key, mods);
     eui_pk.note[0] = '\0';
 }
 
@@ -2454,9 +2958,13 @@ static void eui_paint_picker(void) {
                           eui_pk.mode == EUI_PICK_SAVE ? list_bg : panel);
         eui_clip(L.name.x + 4, L.name.y, L.name.w - 8, L.name.h);
         int32_t ty = L.name.y + (L.name.h - eui_texth(1)) / 2;
+        int32_t cur = eui_linew(shown, eui_pk.cursor, 1), from = eui_linew(shown, eui_pk.select, 1);
+        if (eui_pk.mode == EUI_PICK_SAVE && cur != from)
+            eui_fillrect(L.name.x + 8 + (cur < from ? cur : from), ty - 3, cur < from ? from - cur : cur - from,
+                         eui_texth(1) + 6, (eui_th.accent & 0x00FFFFFFu) | 0x60000000u);
         eui_drawtext(L.name.x + 8, ty, shown, text, 1);
         if (eui_pk.mode == EUI_PICK_SAVE && eui_caret_on)
-            eui_fillrect(L.name.x + 8 + eui_textwidth(shown, 1), ty - 2, 1, eui_texth(1) + 4, text);
+            eui_fillrect(L.name.x + 8 + cur, ty - 2, 1, eui_texth(1) + 4, text);
         eui_clip_all();
     }
     if (eui_pk.note[0]) {
@@ -2481,7 +2989,7 @@ static int eui_pick_start(int mode, const char* title, const char* folder, const
     eui_copy(eui_pk.title, title && *title ? title
              : mode == EUI_PICK_SAVE ? "Save as" : mode == EUI_PICK_FOLDER ? "Choose a folder" : "Open a file", 64);
     eui_copy(eui_pk.filter, filter, 64);
-    eui_copy(eui_pk.name, name, 64);
+    eui_pk_setname(name);
     eui_pick_active = 1;
     /* the window's widgets let go of the pointer while the picker is up */
     if (eui_valid(eui_hover)) { eui_w[eui_hover].hovered = 0; eui_fire(eui_hover, EASYUI_ONLEAVE, 0); }
@@ -2509,7 +3017,10 @@ static void eui_paint(void) {
     uint32_t window_bg = eui_w[0].background ? eui_w[0].background : eui_th.background;
     for (size_t i = 0; i < (size_t)eui_W * (size_t)eui_H; i++) eui_px[i] = window_bg;
     for (int id = 1; id <= EASYUI_MAX_WIDGETS; id++)
+        if (eui_w[id].used && eui_w[id].type == EASYUI_TOOLBAR) eui_layout_bar(id);
+    for (int id = 1; id <= EASYUI_MAX_WIDGETS; id++)
         if (eui_w[id].used && eui_w[id].visible) eui_paint_widget(id);
+    if (eui_tip) eui_paint_tip();
     if (eui_open) eui_paint_dropdown();
     if (eui_pick_active) eui_paint_picker();
     if (eui_msg_active) eui_paint_message();
@@ -2539,6 +3050,37 @@ static int eui_init(const char* title, int width, int height) {
 
 static void eui_quit(void) { eui_running = 0; }
 
+#define EUI_THEME_MS 1000       /* how often settings.dat is looked at */
+#define EUI_CARET_MS 530
+#define EUI_TIP_MS 600
+
+/* whether a text cursor is showing */
+static int eui_blinks(void) {
+    return eui_active && ((eui_valid(eui_focus) && eui_w[eui_focus].type == EASYUI_TEXTINPUT) ||
+                          (eui_pick_active && eui_pk.mode == EUI_PICK_SAVE));
+}
+
+static void eui_sooner(long* wait, long ms) { if (ms < *wait) *wait = ms < 0 ? 0 : ms; }
+
+/* Sleeps until the next eui_update() has something to do: an event for the
+ * window, a timer, the text cursor. An app nobody touches uses no processor
+ * time. An ONFRAME callback on the window keeps it at 60 passes a second. */
+static void eui_wait(int max_ms) {
+    if (!eui_running || !eui_win || eui_dirty || max_ms <= 0) return;
+    if (eui_w[0].cb[EASYUI_ONFRAME]) { mos_sleep(max_ms < 16 ? max_ms : 16); return; }
+    long now = mos_uptime(), wait = max_ms;
+    eui_sooner(&wait, eui_last_poll + EUI_THEME_MS - now);
+    for (int i = 0; i < EASYUI_MAX_TIMERS; i++)
+        if (eui_timers[i].fn) eui_sooner(&wait, eui_timers[i].next - now);
+    if (eui_blinks()) eui_sooner(&wait, eui_caret_time + EUI_CARET_MS - now);
+    if (eui_wants_tip() && !eui_tip) eui_sooner(&wait, eui_hover_time + EUI_TIP_MS - now);
+    if (eui_threads) eui_sooner(&wait, 16);
+    if (wait > 0) mos_window_wait_event(eui_win, (uint32_t)wait);
+    /* Changed while this thread slept: so by another one, which has no way
+     * to wake it. From now on look for that at the old pace. */
+    if (*(volatile int*)&eui_dirty) eui_threads = 1;
+}
+
 static int eui_update(void) {
     syscall_window_event_t ev;
     if (!eui_running || !eui_win) return 0;
@@ -2546,7 +3088,7 @@ static int eui_update(void) {
         switch (ev.type) {
         case SYSCALL_WINDOW_EVENT_MOUSE: eui_mouse(ev.x, ev.y, ev.buttons); break;
         case SYSCALL_WINDOW_EVENT_MOUSE_WHEEL: eui_wheel(ev.wheel); break;
-        case SYSCALL_WINDOW_EVENT_KEY: if (ev.buttons) eui_key((int)ev.key, ev.mods); break;
+        case SYSCALL_WINDOW_EVENT_KEY: if (ev.buttons) eui_key(ev.key == 88 ? EASYUI_KEY_ENTER : (int)ev.key, ev.mods); break;   /* 88: Enter on the number pad */
         case SYSCALL_WINDOW_EVENT_RESIZED:
             if (eui_resize(ev.width, ev.height)) eui_fire(EASYUI_WINDOW, EASYUI_ONRESIZE, ev.width);
             break;
@@ -2554,27 +3096,30 @@ static int eui_update(void) {
             if (eui_w[0].cb[EASYUI_ONCLOSE]) eui_fire(EASYUI_WINDOW, EASYUI_ONCLOSE, 0);
             else eui_running = 0;
             break;
+        case SYSCALL_WINDOW_EVENT_FOCUS_GAINED: eui_active = 1; eui_caret_on = 1; eui_dirty = 1; break;
         case SYSCALL_WINDOW_EVENT_FOCUS_LOST:
+            eui_active = 0;
             if (eui_valid(eui_hover)) { eui_w[eui_hover].hovered = 0; eui_fire(eui_hover, EASYUI_ONLEAVE, 0); }
-            eui_hover = 0; eui_pressed = 0; eui_buttons = 0; eui_open = 0; eui_dirty = 1;
+            eui_hover = 0; eui_pressed = 0; eui_buttons = 0; eui_open = 0; eui_tip = 0; eui_dirty = 1;
             break;
         default: break;
         }
     }
     long now = mos_uptime();
-    if (now - eui_last_poll >= 500) { eui_last_poll = now; eui_poll_theme(); }
+    if (now - eui_last_poll >= EUI_THEME_MS) { eui_last_poll = now; eui_poll_theme(); }
     for (int i = 0; i < EASYUI_MAX_TIMERS; i++) {
         if (!eui_timers[i].fn || now < eui_timers[i].next) continue;
         eui_timers[i].next = (int32_t)now + eui_timers[i].interval;
         int prev = eui_cur;
         eui_cur = 0;
+        eui_same = 0;
         eui_timers[i].fn(i + 1);
         eui_cur = prev;
-        eui_dirty = 1;
+        if (!eui_same) eui_dirty = 1;
     }
     eui_fire(EASYUI_WINDOW, EASYUI_ONFRAME, (int)now);
-    if (((eui_valid(eui_focus) && eui_w[eui_focus].type == EASYUI_TEXTINPUT) ||
-         (eui_pick_active && eui_pk.mode == EUI_PICK_SAVE)) && now - eui_caret_time >= 530) {
+    if (eui_wants_tip() && !eui_tip && !eui_pressed && now - eui_hover_time >= EUI_TIP_MS) { eui_tip = 1; eui_dirty = 1; }
+    if (eui_blinks() && now - eui_caret_time >= EUI_CARET_MS) {
         eui_caret_on = !eui_caret_on; eui_caret_time = now; eui_dirty = 1;
     }
     if (eui_dirty && eui_running) {
@@ -2586,7 +3131,7 @@ static int eui_update(void) {
 }
 
 static int eui_run(void) {
-    while (eui_update()) mos_sleep(16);
+    while (eui_update()) eui_wait(60000);
     if (eui_win) { mos_window_close(eui_win); eui_win = 0; }
     return 0;
 }
@@ -2659,6 +3204,59 @@ static easyui_widget eui_createimage(int x, int y, int w, int h, const uint32_t*
 static easyui_widget eui_createcanvas(int x, int y, int w, int h) { return eui_new(EASYUI_CANVAS, x, y, w, h, 0); }
 static easyui_widget eui_createseparator(int x, int y, int w) { return eui_new(EASYUI_SEPARATOR, x, y, w, 1, 0); }
 
+/* The bar across the top of the window, for addtool(). */
+static easyui_widget eui_createtoolbar(void) {
+    easyui_widget id = eui_new(EASYUI_TOOLBAR, 0, 0, eui_W, EASYUI_TOOLBAR_HEIGHT, 0);
+    if (id) eui_w[id].anchor = EASYUI_ANCHOR_LEFT | EASYUI_ANCHOR_TOP | EASYUI_ANCHOR_RIGHT;
+    return id;
+}
+static void eui_addtotoolbar(easyui_widget bar, easyui_widget id) {
+    if (!eui_valid(bar) || eui_w[bar].type != EASYUI_TOOLBAR || !eui_valid(id) || id == bar) return;
+    eui_w[id].bar = bar;
+    eui_w[id].bar_order = ++eui_w[bar].cursor;
+    eui_w[id].bar_right = eui_w[bar].value != 0;
+    eui_w[id].anchor = EASYUI_ANCHOR_LEFT | EASYUI_ANCHOR_TOP;
+    if (eui_w[id].type == EASYUI_SEPARATOR) { eui_w[id].w = 9; eui_w[id].h = 20; }
+    eui_dirty = 1;
+}
+static easyui_widget eui_addtool(easyui_widget bar, int icon, const char* text, easyui_callback fn) {
+    if (!eui_valid(bar) || eui_w[bar].type != EASYUI_TOOLBAR) return 0;
+    easyui_widget id = eui_new(EASYUI_BUTTON, 0, 0, EUI_TOOL_H, EUI_TOOL_H, text);
+    if (!id) return 0;
+    eui_w[id].icon = icon;
+    eui_w[id].cb[EASYUI_ONCLICK] = fn;
+    eui_addtotoolbar(bar, id);
+    return id;
+}
+/* What is added from now on goes to the right end. */
+static void eui_addtoolgap(easyui_widget bar) {
+    if (eui_valid(bar) && eui_w[bar].type == EASYUI_TOOLBAR) eui_w[bar].value = 1;
+}
+
+/* What an app shows before a file is open: fills the window under the
+ * toolbar. Items (additem) are paths, shown as rows under the button. */
+static easyui_widget eui_createstartpage(int icon, const char* title, const char* text, const char* button) {
+    int32_t top = 0;
+    for (int i = 1; i <= EASYUI_MAX_WIDGETS; i++)
+        if (eui_w[i].used && eui_w[i].type == EASYUI_TOOLBAR) top = eui_w[i].y + eui_w[i].h;
+    easyui_widget id = eui_new(EASYUI_STARTPAGE, 0, top, eui_W, eui_H - top, title);
+    if (!id) return 0;
+    eui_widget_t* e = &eui_w[id];
+    int32_t n = (int32_t)strlen(text ? text : "") + 1;
+    e->icon = icon;
+    e->value = -1;
+    e->anchor = EASYUI_ANCHOR_LEFT | EASYUI_ANCHOR_TOP | EASYUI_ANCHOR_RIGHT | EASYUI_ANCHOR_BOTTOM;
+    e->note = (char*)malloc((size_t)n);
+    if (e->note) eui_copy(e->note, text, n);
+    eui_copy(e->placeholder, button, (int)sizeof e->placeholder);
+    return id;
+}
+static void eui_seticon(easyui_widget id, int icon) {
+    if (!eui_valid(id) || icon < 0 || icon >= EASYUI_ICON_COUNT) return;
+    eui_w[id].icon = icon;
+    eui_dirty = 1;
+}
+
 static void eui_clearitems(easyui_widget id) {
     if (!eui_valid(id)) return;
     eui_widget_t* e = &eui_w[id];
@@ -2676,6 +3274,7 @@ static void eui_remove(easyui_widget id) {
     if (eui_hover == id) eui_hover = 0;
     if (eui_pressed == id) eui_pressed = 0;
     if (eui_open == id) eui_open = 0;
+    free(eui_w[id].note);
     memset(&eui_w[id], 0, sizeof eui_w[id]);
     eui_dirty = 1;
 }
@@ -2693,7 +3292,7 @@ static easyui_widget eui_current(void) { return eui_cur; }
 static void eui_settext(easyui_widget id, const char* t) {
     if (!eui_valid(id)) return;
     eui_copy(eui_w[id].text, t, EASYUI_TEXT_MAX);
-    eui_w[id].cursor = (int32_t)strlen(eui_w[id].text);
+    eui_w[id].cursor = eui_w[id].select = (int32_t)strlen(eui_w[id].text);
     eui_dirty = 1;
 }
 static const char* eui_gettext(easyui_widget id) {
@@ -2821,12 +3420,23 @@ static void eui_messagebox(const char* title, const char* text) {
     eui_copy(eui_msg_title, title, (int)sizeof eui_msg_title);
     eui_copy(eui_msg_text, text, (int)sizeof eui_msg_text);
     eui_msg_kind = -1;
-    eui_msg_active = 1; eui_msg_hover = 0; eui_open = 0; eui_pressed = 0;
+    eui_msg_count = 1; eui_msg_value[0] = 1; eui_msg_done = 0;
+    eui_copy(eui_msg_label[0], "OK", 24);
+    eui_msg_active = 1; eui_msg_hover = -1; eui_open = 0; eui_pressed = 0;
     eui_dirty = 1;
 }
 static void eui_alert(int kind, const char* title, const char* text) {
     eui_messagebox(title, text);
     eui_msg_kind = kind < EASYUI_ALERT_MESSAGE || kind > EASYUI_ALERT_CRASH ? EASYUI_ALERT_MESSAGE : kind;
+}
+
+static void eui_ask(const char* title, const char* text, const char* yes, const char* no, easyui_callback done) {
+    eui_messagebox(title, text);
+    eui_copy(eui_msg_label[0], yes ? yes : "Yes", 24);
+    if (no) { eui_copy(eui_msg_label[1], no, 24); eui_msg_value[1] = 0; eui_msg_count = 2; }
+    eui_copy(eui_msg_label[eui_msg_count], "Cancel", 24);
+    eui_msg_value[eui_msg_count++] = -1;
+    eui_msg_done = done;
 }
 
 static uint32_t* eui_pixels(void) { return eui_px; }
@@ -2945,7 +3555,10 @@ const easyui_api_t easyui = {
     eui_setradius, eui_setpadding, eui_copystyle, eui_drawtextfont, eui_textwidthfont,
     eui_setlook, eui_getlook,
     eui_pickfile, eui_pickfolder, eui_savefile, eui_pickedpath,
-    eui_mouse_api, eui_alert, eui_alerticon
+    eui_mouse_api, eui_alert, eui_alerticon,
+    eui_wait, eui_createtoolbar, eui_addtool, eui_addtotoolbar, eui_addtoolgap, eui_createstartpage,
+    eui_seticon, eui_drawicon, eui_selectall, eui_ask,
+    eui_keeptab, eui_isactive, eui_unchanged
 };
 
 #endif /* EASYUI_NO_IMPLEMENTATION */
