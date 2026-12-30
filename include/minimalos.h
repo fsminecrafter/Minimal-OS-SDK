@@ -40,6 +40,11 @@ static inline long mos_size(long fd) {
     return mos_syscall(SYS_SIZE, fd, 0, 0);
 }
 
+/* Makes a file opened for writing exactly `size` bytes long. */
+static inline long mos_ftruncate(long fd, long size) {
+    return mos_syscall(SYS_FTRUNCATE, fd, size, 0);
+}
+
 static inline long mos_mkdir(const char* path) {
     return mos_syscall(SYS_MKDIR, (long)(uintptr_t)path, 0, 0);
 }

@@ -473,6 +473,26 @@ static int child_relay(char** argv) {
     return (w == pid && r.exit_code == 7 && !r.crashed) ? 0 : 1;
 }
 
+/* Prints what it is given to read; the exit code says how the input ended. */
+static int child_echo(void) {
+    char b[1000];
+    long n;
+    mos_sleep(100);                       /* the parent gets to fill the queue */
+    while ((n = mos_stdin_read(b, sizeof(b))) > 0) mos_write(b, (size_t)n);
+    return n == 0 ? 6 : 7;
+}
+
+/* Starts one helper that prints to the same place and one with an output of its
+ * own, says which is which, and waits: what ends with it? */
+static int child_family(char** argv) {
+    const char* const nap[] = { argv[0], "--child", "sleep", "20000", NULL };
+    mos_spawn_opts_t own = { argv[0], nap, NULL, NULL, TMP "/own.txt", TMP "/own.txt", 0 };
+    long helper = mos_spawn(argv[0], nap), launched = mos_spawn_ex(&own);
+    emit_fd(1, "helper=%ld launched=%ld.", helper, launched);
+    mos_waitpid(helper, 0, NULL);
+    return 0;
+}
+
 /* More than the pipe's 16 KiB: numbered 64-byte lines, on both streams. */
 #define FLOOD_LINES 2000
 static int child_flood(void) {
@@ -652,6 +672,8 @@ static int child_main(int argc, char** argv, char** envp) {
     if (streq(mode, "info")) return child_info(argc, argv, envp);
     if (streq(mode, "relay")) return child_relay(argv);
     if (streq(mode, "flood")) return child_flood();
+    if (streq(mode, "echo")) return child_echo();
+    if (streq(mode, "family")) return child_family(argv);
     if (streq(mode, "tls_hw")) return child_tls_hw();
     if (streq(mode, "tsc")) return child_tsc();
     if (streq(mode, "win_leak") || streq(mode, "win_crash")) {
@@ -1777,12 +1799,108 @@ static void test_spawn_pipe(void) {
     EXPECT(w == pid && strstr(out, "relay-done") && strstr(out, "inherit"), "pipe_inherited_by_grandchild",
            "wait=%ld got '%s'", w, out);
 
+    /* Ctrl+C on a program with helpers: they end with it, what it launched does not */
+    const char* const family_argv[] = { g_self, "--child", "family", NULL };
+    o.argv = family_argv;
+    pid = mos_spawn_pipe(&o);
+    n = 0;
+    for (uint64_t t0 = mos_monotonic_ms(); mos_monotonic_ms() - t0 < 10000 && !(n > 0 && out[n - 1] == '\n'); mos_sleep(5)) {
+        long m = mos_spawn_read(pid, out + n, 200);
+        if (m > 0) n += m;
+    }
+    out[n] = 0;
+    const char *h = strstr(out, "helper="), *l = strstr(out, "launched=");
+    long helper = h ? atoi(h + 7) : 0, launched = l ? atoi(l + 9) : 0;
+    EXPECT(helper > 0 && launched > 0, "family_started", "got '%s'", out);
+    EXPECT_RET(mos_task_end((uint64_t)pid), 0, "family_end");
+    mos_waitpid(pid, 0, NULL);
+    EXPECT_RET(mos_task_end((uint64_t)helper), ERR(SYS_ERR_NOTFOUND), "family_helper_ended_too");
+    EXPECT_RET(mos_task_end((uint64_t)launched), 0, "family_launched_program_goes_on");
+
     /* not a pipe, not a child, bad pointers */
     pid = spawn_child("sleep", "50", NULL, NULL, NULL, NULL);
     EXPECT_RET(mos_spawn_read(pid, out, 16), ERR(SYS_ERR_NOTFOUND), "pipe_read_without_pipe_notfound");
     mos_waitpid(pid, 0, NULL);
     EXPECT_RET(mos_spawn_read(999999, out, 16), ERR(SYS_ERR_NOTFOUND), "pipe_read_unknown_pid_notfound");
     EXPECT_RET(mos_spawn_read(pid, (void*)(uintptr_t)8, 16), ERR(SYS_ERR_INVAL), "pipe_read_bad_pointer_inval");
+}
+
+/* A child with an input of its own (SYS_SPAWN_STDIN). */
+static void test_spawn_stdin(void) {
+    stage("spawn_stdin");
+    enum { TOTAL = 100000 };
+    static char in[TOTAL], out[TOTAL + 1];
+    for (int i = 0; i < TOTAL; i++) in[i] = (char)pattern_byte((size_t)i, 3);
+    const char* const echo_argv[] = { g_self, "--child", "echo", NULL };
+    mos_spawn_opts_t o = { g_self, echo_argv, NULL, NULL, NULL, NULL, 0 };
+    mos_wait_result_t r;
+    long pid = mos_spawn_flags(&o, SYS_SPAWN_PIPE | SYS_SPAWN_STDIN);
+    EXPECT(pid > 0, "stdin_spawn", "spawn=%ld (%s)", pid, ename(pid));
+    if (pid <= 0) return;
+
+    /* more than the queue holds, while the child sends it all back */
+    size_t sent = 0, got = 0;
+    int full = 0;
+    long e = 0;
+    uint64_t t0 = mos_clock_monotonic_ns();
+    while (got < TOTAL && mos_clock_monotonic_ns() - t0 < 20000000000ull) {
+        long n = 0;
+        if (sent < TOTAL) {
+            n = mos_spawn_write(pid, in + sent, TOTAL - sent);
+            if (n > 0) sent += (size_t)n;
+            else if (n == ERR(SYS_ERR_AGAIN)) full = 1;
+            else { e = n; break; }
+        }
+        long m = mos_spawn_read(pid, out + got, sizeof(out) - got);
+        if (m > 0) got += (size_t)m;
+        else if (m != ERR(SYS_ERR_AGAIN)) { e = m; break; }
+        if (n <= 0 && m <= 0) mos_sleep(1);
+    }
+    EXPECT(sent == TOTAL && got == TOTAL && memcmp(in, out, TOTAL) == 0, "stdin_all_arrives_in_order",
+           "sent=%lu got=%lu error=%ld", (unsigned long)sent, (unsigned long)got, e);
+    EXPECT(full, "stdin_full_queue_says_again", "never full");
+    EXPECT_RET(mos_waitpid(pid, MOS_WAIT_NOHANG, NULL), ERR(SYS_ERR_AGAIN), "stdin_empty_reader_waits");
+    EXPECT_RET(mos_spawn_write(pid, (void*)(uintptr_t)8, 16), ERR(SYS_ERR_INVAL), "stdin_write_bad_pointer_inval");
+    EXPECT_RET(mos_spawn_write_end(pid), 0, "stdin_end");
+    long w = mos_waitpid(pid, 0, &r);
+    EXPECT(w == pid && r.exit_code == 6, "stdin_reads_0_at_the_end", "wait=%ld exit=%d", w, r.exit_code);
+    EXPECT_RET(mos_spawn_write(pid, "x", 1), ERR(SYS_ERR_NOTFOUND), "stdin_write_after_wait_notfound");
+
+    /* ended while it waits for something to read */
+    pid = mos_spawn_flags(&o, SYS_SPAWN_PIPE | SYS_SPAWN_STDIN);
+    mos_sleep(300);
+    long k = mos_task_end((uint64_t)pid);
+    w = mos_waitpid(pid, 0, &r);
+    EXPECT(k == 0 && w == pid && r.killed, "stdin_kill_waiting_reader", "end=%ld wait=%ld killed=%d", k, w, r.killed);
+
+    /* a child without an input of its own cannot be written to */
+    pid = spawn_child("sleep", "50", NULL, NULL, NULL, NULL);
+    EXPECT_RET(mos_spawn_write(pid, "x", 1), ERR(SYS_ERR_NOTFOUND), "stdin_write_without_stdin_notfound");
+    mos_waitpid(pid, 0, NULL);
+}
+
+static void test_ftruncate(void) {
+    stage("ftruncate");
+    static char b[70001];
+    const char* path = TMP "/cut.bin";
+    int w = write_pattern(path, 70000, 4);
+    long fd = mos_open(path, SYS_O_RDWR);
+    EXPECT(w == 0 && fd >= 0, "ftruncate_open", "write=%d open=%ld", w, fd);
+    if (fd < 0) return;
+    EXPECT_RET(mos_ftruncate(fd, 5000), 0, "ftruncate_shorter");
+    EXPECT_RET(mos_size(fd), 5000, "ftruncate_shorter_size");
+    EXPECT_RET(mos_ftruncate(fd, 70000), 0, "ftruncate_longer");
+    EXPECT_RET(mos_close(fd), 0, "ftruncate_close");
+    fd = mos_open(path, SYS_O_RDONLY);
+    long n = 0, m;
+    while ((m = mos_read(fd, b + n, sizeof(b) - (size_t)n)) > 0) n += m;
+    int bad = -1;
+    for (long i = 0; i < n && bad < 0; i++)
+        if ((uint8_t)b[i] != (i < 5000 ? pattern_byte((size_t)i, 4) : 0)) bad = (int)i;
+    EXPECT(n == 70000 && bad < 0, "ftruncate_keeps_the_start_and_fills_with_zeros", "read=%ld first bad byte %d", n, bad);
+    EXPECT(mos_ftruncate(fd, 10) < 0, "ftruncate_read_only_refused", "a file opened for reading was cut");
+    mos_close(fd);
+    EXPECT_RET(mos_delete(path), 0, "ftruncate_delete");
 }
 
 static void test_spawn_errors(void) {
@@ -1798,7 +1916,7 @@ static void test_spawn_errors(void) {
     memset(&req, 0, sizeof(req));
     req.size = sizeof(req);
     req.path = g_self;
-    req.flags = 2;
+    req.flags = 1u << 7;                  /* one that means nothing */
     EXPECT_RET(mos_spawn_raw(&req), ERR(SYS_ERR_INVAL), "spawn_nonzero_flags_inval");
     req.flags = 0;
     req.size = 8;
@@ -4866,6 +4984,8 @@ int main(int argc, char** argv, char** envp) {
     test_tsc();
     test_spawn_crash_and_wait();
     test_spawn_pipe();
+    test_spawn_stdin();
+    test_ftruncate();
     test_spawn_errors();
     test_bad_pointers();
     test_bad_pointers_2();

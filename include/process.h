@@ -111,6 +111,25 @@ static inline long mos_spawn_read(long pid, void* buffer, size_t size) {
     return mos_syscall(SYS_SPAWN_READ, pid, (long)(uintptr_t)buffer, (long)size);
 }
 
+/* What a program reads with mos_stdin_read(): lines typed for it, or
+ * whatever its parent gives it. Waits until there is something; returns the
+ * number of bytes, 0 at the end of the input. */
+static inline long mos_stdin_read(void* buffer, size_t size) {
+    return mos_syscall(SYS_STDIN, SYS_STDIN_READ, (long)(uintptr_t)buffer, (long)size);
+}
+
+/* Gives a child started with mos_spawn_flags(..., SYS_SPAWN_STDIN) something
+ * to read. Never sleeps: returns how many bytes it took, SYS_ERR_AGAIN when
+ * the child has 16 KB waiting, SYS_ERR_NOTFOUND when it has ended. */
+static inline long mos_spawn_write(long pid, const void* data, size_t size) {
+    return mos_syscall4(SYS_STDIN, SYS_STDIN_WRITE, pid, (long)(uintptr_t)data, (long)size);
+}
+
+/* Nothing more will come: the child reads 0 bytes from here on. */
+static inline long mos_spawn_write_end(long pid) {
+    return mos_syscall(SYS_STDIN, SYS_STDIN_END, pid, 0);
+}
+
 /* ------------------------------------------------------------- wait */
 
 #define MOS_WAIT_ANY    SYS_WAIT_ANY      /* pid: any child */

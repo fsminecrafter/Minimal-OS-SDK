@@ -1,3 +1,10 @@
+/* A program made with Minimal-OS's own gcc or g++ has a whole C library: then
+ * its <stdlib.h> is used, and only the extras below come from here. (The SDK's
+ * build.sh and msdk --small build without one.) */
+#if defined(__minimalos__) && __STDC_HOSTED__
+#include_next <stdlib.h>
+#endif
+
 #ifndef MINIMALOS_STDLIB_H
 #define MINIMALOS_STDLIB_H
 
@@ -24,6 +31,7 @@ static inline int mos_heap_failed(long value) {
     return value < 0 && value >= (long)-16;
 }
 
+#if !(defined(__minimalos__) && __STDC_HOSTED__)
 static inline void* malloc(size_t size) {
     long r = mos_syscall(SYS_HEAP, SYS_HEAP_ALLOC, 0, (long)size);
     if (mos_heap_failed(r)) return NULL;
@@ -48,6 +56,7 @@ static inline void* realloc(void* ptr, size_t size) {
 static inline void free(void* ptr) {
     mos_syscall(SYS_HEAP, SYS_HEAP_FREE, (long)(uintptr_t)ptr, 0);
 }
+#endif
 
 // Cryptographic-quality where the CPU has RDRAND; TSC/RTC-derived
 // otherwise. Returns the number of bytes written.
@@ -61,6 +70,7 @@ static inline uint64_t mos_random_u64(void) {
     return v;
 }
 
+#if !(defined(__minimalos__) && __STDC_HOSTED__)
 static inline int atoi(const char* s) {
     int sign = 1, value = 0;
     while (*s == ' ' || *s == '\t') s++;
@@ -69,5 +79,6 @@ static inline int atoi(const char* s) {
     while (*s >= '0' && *s <= '9') value = value * 10 + (*s++ - '0');
     return value * sign;
 }
+#endif
 
 #endif // MINIMALOS_STDLIB_H

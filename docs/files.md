@@ -181,6 +181,17 @@ long mos_size(long fd);
 **Returns** the size of the open file's data in bytes, including anything
 written but not yet closed. `SYS_ERR_INVAL` for a NULL handle.
 
+## `mos_ftruncate`
+
+```c
+long mos_ftruncate(long fd, long size);
+```
+
+Makes a file opened for writing exactly `size` bytes long: shorter, or longer
+with zeros at the end. The position does not move.
+
+**Returns** `0`, or a negative error code.
+
 ## `mos_feof`
 
 ```c
