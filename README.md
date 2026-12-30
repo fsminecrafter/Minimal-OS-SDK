@@ -175,6 +175,7 @@ headers under `include/x86_64/`:
 
 - `x86_64/user_syscalls.h` - uint64_t syscall wrappers, graphics dispatch,
     manager dispatch, and USB dispatch.
+- `display.h` - the displays and their resolutions.
 - `x86_64/user_graphics.h` - primitive drawing, text, and resolution wrappers.
 - `x86_64/user_managers.h` - GPU, audio, storage, and USB manager operations.
 - `x86_64/user_usb.h` - USB initialization, polling, keyboard translation, and
