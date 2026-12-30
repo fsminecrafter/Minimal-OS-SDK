@@ -1,6 +1,8 @@
 #include <openssl/rand.h>
 #include <stddef.h>
 
+#include <stddef.h>
+
 #if defined(MSSL_TARGET_MINIMALOS) || defined(MINIMALOS_TARGET)
   #include "stdlib.h"          /* SDK header: mos_random_bytes() */
 

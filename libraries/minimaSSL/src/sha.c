@@ -1,8 +1,6 @@
-#include <openssl/sha.h>      /* NOT <openssl/sha.h> - that would clash with ours */
+#include <openssl/sha.h>
 #include "crypto.h"
 
-/* Zeroing that the optimizer cannot remove as a dead store. If
- * mssl_core.h already provides mssl_cleanse(), you can use that instead. */
 static void sha_cleanse(void* p, size_t n) {
     volatile unsigned char* v = (volatile unsigned char*)p;
     while (n--) *v++ = 0;
