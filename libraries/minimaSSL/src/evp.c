@@ -1,6 +1,7 @@
 #include <openssl/evp.h>
 #include <stdlib.h>
 #include <string.h>
+#include "bearssl/bearssl.h"
 #include "mssl_core.h"
 
 #define GCM_IV_LEN   12
@@ -21,27 +22,15 @@ struct evp_cipher_ctx_st {
     int tag_set;     /* decrypt: caller supplied an expected tag */
     int tag_valid;   /* encrypt: tag has been computed */
 
-    aes256_key_t aes;
-    ghash_key_t  gk;
+    br_aes_ct64_ctr_keys aes;   /* constant time: no key-dependent lookups */
+    br_gcm_context gcm;         /* points at `aes`: never copy this struct */
 
     uint8_t iv[GCM_IV_LEN];
-    uint8_t j0[16];
-    uint8_t ctr[16];
-    uint8_t y[16];          /* GHASH accumulator */
-    uint8_t pend[16];       /* partial GHASH block */
-    size_t  pend_len;
-    uint8_t ks[16];         /* current keystream block */
-    size_t  ks_used;        /* 16 == exhausted */
     uint8_t tag[GCM_TAG_LEN];     /* computed tag (encrypt) */
     uint8_t tag_in[GCM_TAG_LEN];  /* expected tag (decrypt) */
 
     uint64_t aad_len, ct_len;
 };
-
-void mssl_cleanse(void* p, size_t n) {
-    volatile uint8_t* v = (volatile uint8_t*)p;
-    while (n--) *v++ = 0;
-}
 
 const EVP_CIPHER* EVP_aes_256_gcm(void) { return &g_aes_256_gcm; }
 
@@ -68,57 +57,9 @@ int EVP_CIPHER_CTX_set_padding(EVP_CIPHER_CTX* c, int pad) {
     return c != NULL;
 }
 
-/* ---- GHASH helpers ---- */
-
-static void ghash_block(EVP_CIPHER_CTX* c, const uint8_t blk[16]) {
-    for (int i = 0; i < 16; i++) c->y[i] ^= blk[i];
-    ghash_mul(&c->gk, c->y);
-}
-
-static void ghash_absorb(EVP_CIPHER_CTX* c, const uint8_t* d, size_t n) {
-    while (n > 0) {
-        size_t take = 16 - c->pend_len;
-        if (take > n) take = n;
-        memcpy(c->pend + c->pend_len, d, take);
-        c->pend_len += take;
-        d += take;
-        n -= take;
-        if (c->pend_len == 16) {
-            ghash_block(c, c->pend);
-            c->pend_len = 0;
-        }
-    }
-}
-
-/* AAD and ciphertext are each zero-padded to a block boundary. */
-static void ghash_flush_partial(EVP_CIPHER_CTX* c) {
-    if (c->pend_len == 0) return;
-    memset(c->pend + c->pend_len, 0, 16 - c->pend_len);
-    ghash_block(c, c->pend);
-    c->pend_len = 0;
-}
-
-static void gcm_inc32(uint8_t ctr[16]) {
-    for (int i = 15; i >= 12; i--) {
-        if (++ctr[i]) break;
-    }
-}
-
 /* Begins a fresh message. Requires key and IV. */
 static void start_message(EVP_CIPHER_CTX* c) {
-    uint8_t zero[16], h[16];
-    memset(zero, 0, sizeof zero);
-    aes256_encrypt_block(&c->aes, zero, h);
-    ghash_init(&c->gk, h);
-    mssl_cleanse(h, sizeof h);
-
-    memcpy(c->j0, c->iv, GCM_IV_LEN);
-    c->j0[12] = 0; c->j0[13] = 0; c->j0[14] = 0; c->j0[15] = 1;
-    memcpy(c->ctr, c->j0, 16);
-
-    memset(c->y, 0, sizeof c->y);
-    c->pend_len  = 0;
-    c->ks_used   = 16;
+    br_gcm_reset(&c->gcm, c->iv, GCM_IV_LEN);
     c->aad_len   = 0;
     c->ct_len    = 0;
     c->tag_valid = 0;
@@ -145,7 +86,8 @@ static int init_ex(EVP_CIPHER_CTX* c, const EVP_CIPHER* cipher,
     c->encrypt = enc;
 
     if (key) {
-        aes256_expand_key(key, &c->aes);
+        br_aes_ct64_ctr_init(&c->aes, key, 32);
+        br_gcm_init(&c->gcm, &c->aes.vtable, br_ghash_ctmul64);
         c->key_set = 1;
     }
     if (iv) {
@@ -189,7 +131,7 @@ static int gcm_update(EVP_CIPHER_CTX* c, int want_enc, unsigned char* out,
     if (!out) {                                   /* AAD */
         if (c->phase != PH_AAD) return 0;         /* AAD after data is illegal */
         if (c->aad_len > GCM_MAX_AAD_BYTES - n) return 0;
-        ghash_absorb(c, in, n);
+        br_gcm_aad_inject(&c->gcm, in, n);
         c->aad_len += n;
         *outl = inl;
         return 1;
@@ -199,26 +141,12 @@ static int gcm_update(EVP_CIPHER_CTX* c, int want_enc, unsigned char* out,
     if (partial_overlap(out, in, n)) return 0;
 
     if (c->phase == PH_AAD) {
-        ghash_flush_partial(c);
+        br_gcm_flip(&c->gcm);
         c->phase = PH_DATA;
     }
 
-    for (size_t i = 0; i < n; i++) {
-        if (c->ks_used == 16) {
-            gcm_inc32(c->ctr);
-            aes256_encrypt_block(&c->aes, c->ctr, c->ks);
-            c->ks_used = 0;
-        }
-        /* Read in[i] before writing out[i]: in-place (out == in) is allowed. */
-        uint8_t b = in[i];
-        uint8_t o = (uint8_t)(b ^ c->ks[c->ks_used++]);
-        c->pend[c->pend_len++] = c->encrypt ? o : b;   /* GHASH covers ciphertext */
-        if (c->pend_len == 16) {
-            ghash_block(c, c->pend);
-            c->pend_len = 0;
-        }
-        out[i] = o;
-    }
+    if (out != in) memcpy(out, in, n);
+    br_gcm_run(&c->gcm, c->encrypt, out, n);
 
     c->ct_len += n;
     *outl = inl;
@@ -241,39 +169,19 @@ static int gcm_final(EVP_CIPHER_CTX* c, int want_enc, int* outl) {
     if (!c->cipher_set || c->encrypt != want_enc) return 0;
     if (c->phase != PH_AAD && c->phase != PH_DATA) return 0;
 
-    ghash_flush_partial(c);
-
-    uint8_t lens[16];
-    uint64_t abits = c->aad_len * 8u, cbits = c->ct_len * 8u;
-    for (int i = 0; i < 8; i++) {
-        lens[7 - i]  = (uint8_t)(abits >> (i * 8));
-        lens[15 - i] = (uint8_t)(cbits >> (i * 8));
-    }
-    ghash_block(c, lens);
-
-    uint8_t s[16], tag[GCM_TAG_LEN];
-    aes256_encrypt_block(&c->aes, c->j0, s);
-    for (int i = 0; i < GCM_TAG_LEN; i++) tag[i] = (uint8_t)(c->y[i] ^ s[i]);
-
+    if (c->phase == PH_AAD) br_gcm_flip(&c->gcm);
     c->phase = PH_DONE;
-    int ok;
+
+    int ok = 1;
     if (want_enc) {
-        memcpy(c->tag, tag, GCM_TAG_LEN);
+        br_gcm_get_tag(&c->gcm, c->tag);
         c->tag_valid = 1;
-        ok = 1;
     } else {
-        uint8_t diff = 0;                         /* constant-time compare */
-        for (int i = 0; i < GCM_TAG_LEN; i++) diff |= (uint8_t)(tag[i] ^ c->tag_in[i]);
-        ok = (c->tag_set != 0) && (diff == 0);
+        /* br_gcm_check_tag() compares in constant time. */
+        ok = br_gcm_check_tag(&c->gcm, c->tag_in) == 1 && c->tag_set;
         c->tag_set = 0;
         mssl_cleanse(c->tag_in, sizeof c->tag_in);
     }
-
-    mssl_cleanse(s, sizeof s);
-    mssl_cleanse(tag, sizeof tag);
-    mssl_cleanse(c->y, sizeof c->y);
-    mssl_cleanse(c->pend, sizeof c->pend);
-    mssl_cleanse(c->ks, sizeof c->ks);
     return ok;
 }
 

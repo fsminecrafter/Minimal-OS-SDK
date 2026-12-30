@@ -374,7 +374,7 @@ static void gcm_inc32(uint8_t counter[16]) {
 
 static void gcm_core(const aes256_key_t* aes, const uint8_t iv[12],
                      const uint8_t* in, size_t len, uint8_t* out,
-                     const uint8_t* ghash_src, uint8_t tag[16]) {
+                     int decrypting, uint8_t tag[16]) {
     ghash_key_t gk;
     uint8_t h[16], zero[16];
     memset(zero, 0, 16);
@@ -389,6 +389,13 @@ static void gcm_core(const aes256_key_t* aes, const uint8_t iv[12],
     uint8_t counter[16];
     memcpy(counter, j0, 16);
 
+    // GHASH always runs over the CIPHERTEXT: `in` when decrypting, `out`
+    // when encrypting. Decrypting hashes it first, because CTR overwrites it
+    // when both are the same buffer.
+    uint8_t y[16];
+    memset(y, 0, 16);
+    if (decrypting) ghash_update(&gk, y, in, len);
+
     // CTR over the payload.
     uint8_t keystream[16];
     size_t offset = 0;
@@ -401,12 +408,7 @@ static void gcm_core(const aes256_key_t* aes, const uint8_t iv[12],
         offset += n;
     }
 
-    // GHASH always runs over the CIPHERTEXT, which is `out` when
-    // encrypting and `in` when decrypting - the caller passes whichever
-    // it is rather than this function guessing.
-    uint8_t y[16];
-    memset(y, 0, 16);
-    ghash_update(&gk, y, ghash_src, len);
+    if (!decrypting) ghash_update(&gk, y, out, len);
 
     // len(A) || len(C) in bits, both 64-bit big-endian. A is empty
     // here: Deliver's frames carry no associated data.
@@ -427,7 +429,7 @@ void dlr_aes256_gcm_encrypt(const uint8_t key[32], const uint8_t iv[12],
                             uint8_t* ct, uint8_t tag[16]) {
     aes256_key_t aes;
     aes256_expand_key(key, &aes);
-    gcm_core(&aes, iv, pt, len, ct, ct, tag);
+    gcm_core(&aes, iv, pt, len, ct, 0, tag);
 }
 
 int dlr_aes256_gcm_decrypt(const uint8_t key[32], const uint8_t iv[12],
@@ -437,14 +439,13 @@ int dlr_aes256_gcm_decrypt(const uint8_t key[32], const uint8_t iv[12],
     aes256_expand_key(key, &aes);
 
     uint8_t computed[16];
-    // Snapshot the ciphertext pointer for GHASH before CTR overwrites
-    // it, which it does whenever pt and ct alias.
-    gcm_core(&aes, iv, ct, len, pt, ct, computed);
+    gcm_core(&aes, iv, ct, len, pt, 1, computed);
 
     // Constant-time compare. An early-exit here leaks how many leading
     // tag bytes matched, which is enough to forge a tag byte by byte.
     uint8_t diff = 0;
     for (int i = 0; i < 16; i++) diff |= (uint8_t)(computed[i] ^ tag[i]);
+    if (diff) memset(pt, 0, len);       // never hand out unverified data
     return diff == 0;
 }
 

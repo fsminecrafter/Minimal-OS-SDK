@@ -296,21 +296,51 @@ static inline long mos_tls_close(long handle) {
     return mos_net_call(&r);
 }
 
-// Real TLS 1.3 client transport for HTTPS. The kernel profile currently
-// defers certificate verification, so this does not authenticate the peer.
-static inline long mos_tls13_connect(uint32_t ip, uint16_t port,
-                                     const char* host, uint32_t timeout_ms) {
+// Real TLS 1.3 for HTTPS. The kernel checks that the server's certificate
+// leads to a trusted root, is in date and belongs to `host`, and that the
+// server holds its key. If not, there is no connection: the result is
+// SYS_ERR_CERT and *cert_error (when not NULL) says why; see
+// mos_tls13_cert_error_text().
+static inline long mos_tls13_open(uint32_t ip, uint16_t port, const char* host,
+                                  uint32_t timeout_ms, bool insecure, int* cert_error) {
     uint64_t handle = 0;
     syscall_net_request_t r = {0};
-    r.op = SYS_NET_TLS13_CONNECT;
+    r.op = insecure ? SYS_NET_TLS13_CONNECT_INSECURE : SYS_NET_TLS13_CONNECT;
     r.ip = ip;
     r.port = port;
     r.host = host;
     r.timeout_ms = timeout_ms;
     r.out_handle = &handle;
     long rc = mos_net_call(&r);
+    if (cert_error) *cert_error = rc == (long)SYS_ERR_CERT ? (int)handle : 0;
     if (rc != (long)SYS_SUCCESS) return rc;
     return (long)handle;
+}
+
+static inline long mos_tls13_connect(uint32_t ip, uint16_t port,
+                                     const char* host, uint32_t timeout_ms) {
+    return mos_tls13_open(ip, port, host, timeout_ms, false, NULL);
+}
+
+// Does NOT check who the server is: anyone on the network path can read and
+// change everything. Only for tests, or when the user has chosen this.
+static inline long mos_tls13_connect_insecure(uint32_t ip, uint16_t port,
+                                              const char* host, uint32_t timeout_ms) {
+    return mos_tls13_open(ip, port, host, timeout_ms, true, NULL);
+}
+
+// Same numbers as mssl_result in minimaSSL/x509.h.
+static inline const char* mos_tls13_cert_error_text(int cert_error) {
+    switch (cert_error) {
+        case 0: return "No certificate error.";
+        case 3: return "The certificate does not come from an issuer this computer trusts.";
+        case 4: return "The certificate belongs to a different host.";
+        case 5: return "The certificate has expired or is not valid yet. Check this computer's clock too.";
+        case 6: return "This computer's clock is not set, so the certificate cannot be checked.";
+        case 7: return "The certificate uses a key that is too weak.";
+        case 8: return "The server could not prove that the certificate is its own.";
+        default: return "The server's certificate is damaged or not supported.";
+    }
 }
 
 static inline long mos_tls13_send(long handle, const void* buf, uint32_t len) {

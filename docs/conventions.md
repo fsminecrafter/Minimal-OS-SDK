@@ -40,6 +40,7 @@ numbers, which as unsigned values sit at the very top of the range:
 | `SYS_ERR_AGAIN` | `-7` | Non-blocking call with nothing to report yet: call again later. `SYS_FUTEX_WAIT` returns it when the word no longer has the expected value |
 | `SYS_ERR_NOMEM` | `-8` | Out of kernel memory (heap or video memory) |
 | `SYS_ERR_TIMEDOUT` | `-9` | A timed wait ran out (`SYS_FUTEX_WAIT` with a timeout) |
+| `SYS_ERR_CERT` | `-10` | An HTTPS server could not prove who it is (`mos_tls13_connect`) |
 
 The constants are defined as `((uint64_t)-N)`. Compare against them
 directly, or cast to `long` and test for a negative value:

@@ -425,6 +425,63 @@ long n = mos_udp_recv_timeout(u, reply, sizeof reply, &from, &fport, 2000);
 **Notes** Under QEMU's `-netdev user` the guest is behind NAT and LAN
 broadcasts never reach it; use a tap or bridge network to test discovery.
 
+## `mos_tls13_connect`
+
+```c
+long mos_tls13_connect(uint32_t ip, uint16_t port, const char* host, uint32_t timeout_ms);
+```
+
+Opens a TLS 1.3 connection for HTTPS and checks who the server is: its
+certificate must lead to a root in the kernel's list (Mozilla's), be in date
+and belong to `host`, and the server must prove that it holds the key.
+Blocks until the handshake is done.
+
+**Returns** a handle (> 0) or a negative error. `SYS_ERR_CERT` means that the
+server could not prove who it is: do not retry insecurely, tell the user.
+
+**Notes** The check needs the right date. Revoked certificates are not
+noticed. Only TLS 1.3 with AES-128-GCM and X25519 is supported.
+
+## `mos_tls13_open`
+
+```c
+long mos_tls13_open(uint32_t ip, uint16_t port, const char* host,
+                    uint32_t timeout_ms, bool insecure, int* cert_error);
+const char* mos_tls13_cert_error_text(int cert_error);
+```
+
+As `mos_tls13_connect`, and also says what was wrong with the certificate:
+
+```c
+int why;
+long c = mos_tls13_open(ip, 443, "example.com", 15000, false, &why);
+if (c == (long)SYS_ERR_CERT) printf("%s\n", mos_tls13_cert_error_text(why));
+```
+
+## `mos_tls13_connect_insecure`
+
+```c
+long mos_tls13_connect_insecure(uint32_t ip, uint16_t port, const char* host, uint32_t timeout_ms);
+```
+
+As `mos_tls13_connect` **without any check of the server**. Anyone on the
+network path can pose as it and read everything. Only for tests, or when the
+user has clearly chosen it.
+
+## `mos_tls13_send`, `mos_tls13_recv`, `mos_tls13_close`
+
+```c
+long mos_tls13_send(long handle, const void* buf, uint32_t len);
+long mos_tls13_recv(long handle, void* buf, uint32_t len, uint32_t timeout_ms);
+long mos_tls13_close(long handle);
+```
+
+`mos_tls13_send` **returns** the bytes sent (short counts are normal).
+`mos_tls13_recv` waits for data and **returns** the bytes read, or
+`SYS_ERR_NOTFOUND` when the connection has ended or `timeout_ms` passed. All
+three can return `SYS_ERR_BUSY`: retry. A connection that is cut off looks the
+same as one that ended, so check `Content-Length`.
+
 ## `mos_tls_connect`
 
 ```c
@@ -438,8 +495,9 @@ finishes in the background.
 
 **Notes** ktls is a transport shape, not real TLS: there are no
 certificates and the session key crosses the wire in the clear. It does
-not talk to ordinary HTTPS servers and gives no security. (The terminal's
-`wget` uses the kernel's separate TLS 1.3 client.)
+not talk to ordinary HTTPS servers and **gives no security**: anyone who can
+see the traffic can read it. Use [`mos_tls13_connect`](#mos_tls13_connect)
+for anything private.
 
 ## `mos_tls_wait_established`
 
