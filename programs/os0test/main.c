@@ -44,6 +44,7 @@
 #include "string.h"
 #include "vm.h"
 #include "window.h"
+#include "clipboard.h"
 #include "user_sysinfo.h"
 
 #define TMP        "0:/os0test_tmp"
@@ -3190,6 +3191,94 @@ static int ws_matches(const uint32_t* base, uint32_t pitch_bytes, uint32_t w, ui
     return 1;
 }
 
+/* ================================================ SYS_WINDOW_WAIT_EVENT */
+
+/* A program may change its threads' windows, not the other way round: so a
+ * thread owns the window and waits, and the test makes the events. */
+static volatile uint32_t g_wait_window;
+static volatile int g_wait_step;
+static volatile long g_wait_result[4], g_wait_took[4];
+
+static void window_waiter(void* arg) {
+    (void)arg;
+    syscall_window_event_t ev;
+    uint32_t id = mos_window_create(0, 10, 10, 80, 60, "os0test wait");
+    while (id && mos_window_next_event(id, &ev) == SYS_SUCCESS) { }
+    g_wait_window = id ? id : UINT32_MAX;
+    if (!id) return;
+    static const uint32_t timeouts[4] = {80, 20000, 20000, 20000};
+    for (int i = 0; i < 4; i++) {
+        while (mos_window_next_event(id, &ev) == SYS_SUCCESS) { }
+        g_wait_step = i + 1;
+        long t0 = mos_uptime();
+        g_wait_result[i] = (long)mos_window_wait_event(i == 2 ? 0 : id, timeouts[i]);
+        g_wait_took[i] = mos_uptime() - t0;
+        if (i == 1) {
+            EXPECT_RET(mos_window_wait_event(id, 20000), SYS_SUCCESS, "wwait_event_still_queued");
+            EXPECT(mos_window_next_event(id, &ev) == SYS_SUCCESS && ev.type == SYSCALL_WINDOW_EVENT_RESIZED && ev.width == 91,
+                   "wwait_event_is_the_resize", "type %u width %d", ev.type, ev.width);
+        }
+    }
+}
+
+static void test_window_wait(void) {
+    stage("window_wait");
+    EXPECT_RET(mos_window_wait_event(0x7FFFFFFF, 1000), ERR(SYS_ERR_NOTFOUND), "wwait_unknown_window");
+    EXPECT_RET(mos_window_wait_event(0, 1000), ERR(SYS_ERR_NOTFOUND), "wwait_without_any_window");
+    mos_thread_t t;
+    if (mos_thread_create(&t, window_waiter, NULL, 0) != 0) { check_fail("wwait_thread", "not started"); return; }
+    while (!g_wait_window) mos_sleep(5);
+    EXPECT(g_wait_window != UINT32_MAX, "wwait_create_window", "no window");
+    if (g_wait_window != UINT32_MAX) {
+        for (int i = 1; i < 4; i++) {
+            while (g_wait_step < i + 1) mos_sleep(5);
+            mos_sleep(60);                  /* it is asleep by now */
+            uint64_t r = i < 3 ? mos_window_set_bounds(g_wait_window, 10, 10, 90u + (uint32_t)i, 70) : mos_window_close(g_wait_window);
+            EXPECT_RET(r, SYS_SUCCESS, "wwait_make_event");
+        }
+    }
+    mos_thread_join(&t);
+    EXPECT_RET(g_wait_result[0], ERR(SYS_ERR_TIMEDOUT), "wwait_times_out");
+    EXPECT(g_wait_took[0] >= 78 && g_wait_took[0] < 5000, "wwait_timeout_length", "%ld ms", g_wait_took[0]);
+    EXPECT_RET(g_wait_result[1], SYS_SUCCESS, "wwait_wakes");
+    EXPECT_RET(g_wait_result[2], SYS_SUCCESS, "wwait_any_window_wakes");
+    EXPECT_RET(g_wait_result[3], ERR(SYS_ERR_NOTFOUND), "wwait_window_closed_meanwhile");
+    for (int i = 1; i < 4; i++) EXPECT(g_wait_took[i] < 5000, "wwait_wakes_at_once", "%ld ms", g_wait_took[i]);
+}
+
+/* ======================================================== SYS_CLIPBOARD */
+
+static void test_clipboard(void) {
+    stage("clipboard");
+    size_t n = 1;
+    EXPECT(mos_clipboard_set_n("", 0) && mos_clipboard_length() == 0 && !mos_clipboard_get(&n) && n == 0, "clip_empty", "n=%lu", (unsigned long)n);
+    uint64_t before = mos_clipboard_call(SYS_CLIPBOARD_CHANGES, 0, 0);
+    EXPECT(mos_clipboard_set("hello, all programs"), "clip_set", "refused");
+    EXPECT(mos_clipboard_call(SYS_CLIPBOARD_CHANGES, 0, 0) == before + 1, "clip_counts_changes", "no");
+    char* text = mos_clipboard_get(&n);
+    EXPECT(text && n == 19 && streq(text, "hello, all programs"), "clip_get", "n=%lu", (unsigned long)n);
+    free(text);
+    char part[8];
+    memset(part, 'x', sizeof(part));
+    EXPECT_RET(mos_clipboard_call(SYS_CLIPBOARD_GET, part, 5), 19, "clip_get_part_returns_whole_length");
+    EXPECT(!memcmp(part, "helloxxx", 8), "clip_get_part_stays_in_the_buffer", "%.8s", part);
+    EXPECT_RET(mos_clipboard_call(SYS_CLIPBOARD_SET, part, SYS_CLIPBOARD_MAX + 1ull), ERR(SYS_ERR_INVAL), "clip_too_long");
+    EXPECT_RET(mos_clipboard_call(99, 0, 0), ERR(SYS_ERR_INVAL), "clip_bad_op");
+    BAD_IN_RET("clip_set_bad_address", ERR(SYS_ERR_INVAL), mos_clipboard_call(SYS_CLIPBOARD_SET, P, 16));
+    BAD_IN_RET("clip_get_bad_address", ERR(SYS_ERR_INVAL), mos_clipboard_call(SYS_CLIPBOARD_GET, P, 16));
+    EXPECT(mos_clipboard_length() == 19, "clip_kept_after_errors", "length %lu", (unsigned long)mos_clipboard_length());
+    char* big = (char*)malloc(SYS_CLIPBOARD_MAX);
+    if (big) {
+        for (size_t i = 0; i < SYS_CLIPBOARD_MAX; i++) big[i] = (char)('a' + i % 26u);
+        EXPECT(mos_clipboard_set_n(big, SYS_CLIPBOARD_MAX), "clip_set_1_mib", "refused");
+        text = mos_clipboard_get(&n);
+        EXPECT(text && n == SYS_CLIPBOARD_MAX && !memcmp(text, big, n), "clip_get_1_mib", "n=%lu", (unsigned long)n);
+        free(text);
+        free(big);
+    }
+    mos_clipboard_set_n("", 0);
+}
+
 static void test_window_shared(void) {
     stage("window_shared");
     long f_start = vm_free_pages();
@@ -4783,6 +4872,8 @@ int main(int argc, char** argv, char** envp) {
     test_spawn_failure_cleanup();
     test_exec_relative();
     test_vm();
+    test_window_wait();
+    test_clipboard();
     test_window_shared();
     test_smp_threads();
     test_simd();
