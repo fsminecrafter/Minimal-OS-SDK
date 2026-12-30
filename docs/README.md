@@ -20,6 +20,7 @@ truth; these pages describe them as of SDK v1.1 and the kernel's
 | [Windows](windows.md) | `window.h` | mosWM windows: create, draw, present, events |
 | [easyui widgets](easyui.md) | `easyui.h` | Buttons, sliders, text inputs, radio buttons, lists and more, in the MOSdesk theme |
 | [Graphics](graphics.md) | `graphics.h`, `x86_64/user_graphics.h` | Full-screen framebuffer: acquire, blit, present, primitives |
+| [Displays](display.md) | `display.h` | Screens and their resolutions: list, read, and set one as the window manager |
 | [Input](input.md) | `x86_64/user_syscalls.h`, `user_mouse.h`, `user_usb.h` | Raw keyboard and mouse events for full-screen programs |
 | [Networking](network.md) | `net.h` | DNS, TCP client and server, UDP, the ktls transport |
 | [System information](sysinfo.md) | `user_sysinfo.h` | CPU usage and features (AVX), RAM, heap, cores, uptime, processes |
