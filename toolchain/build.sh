@@ -14,6 +14,9 @@
 #   JOBS=4         how many compilers run at a time (default: all processors)
 #   KEEP_WORK=1    keep the folder it compiled in
 set -euo pipefail
+# Started from another make, or with a compiler of your own choice set: none of
+# that is meant for the builds below.
+unset MAKEFLAGS MFLAGS MAKELEVEL MAKEOVERRIDES CC CXX CPP LD AR CFLAGS CXXFLAGS CPPFLAGS LDFLAGS
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 cache=${1:-$HOME/.cache/minimal-os/toolchain}
