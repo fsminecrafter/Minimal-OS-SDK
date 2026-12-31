@@ -199,6 +199,10 @@ if [ "$SLIB" -eq 0 ]; then
 
     OBJECTS="$CRT_OBJECT"
 else
+    # Code of a library is reached from other programs. MOS_SLIB_SELF turns
+    # off the library's own import lines (slib.h) while it is built.
+    COMMON_FLAGS="$(printf '%s' "$COMMON_FLAGS" | sed 's/-fPIE/-fPIC/') -DMOS_SLIB_SELF=$PROGRAM_NAME"
+
     # Shared libraries don't get crt0.c because crt0 contains _start()
     # and expects a main(). Instead they get just the freestanding
     # memory primitives needed by compiler-generated calls.
@@ -234,8 +238,8 @@ if [ "$SOURCE_WAS_DIR" -eq 1 ]; then
             SOURCES=$(find "$SOURCE_ROOT" -type f \
                 \( -name '*.c' -o -name '*.cpp' \) \
                 ! -name 'dlrconnect_main.c' \
-                ! -path '*/tests/*' \
-                ! -path '*/examples/*' \
+                ! -path "$SOURCE_ROOT/tests/*" ! -path "$SOURCE_ROOT/*/tests/*" \
+                ! -path "$SOURCE_ROOT/examples/*" ! -path "$SOURCE_ROOT/*/examples/*" \
                 -print | sort)
         fi
     fi
@@ -296,41 +300,53 @@ for SOURCE in $SOURCES; do
     OBJECTS="$OBJECTS $OBJECT"
 done
 
-ENTRY_POINT=_start
-if [ "$SLIB" -eq 1 ]; then
-    ENTRY_POINT=0
-    GC_FLAGS=""
-else
-    GC_FLAGS="--gc-sections"
-fi
-
-"$LINKER" \
-    -pie \
-    $GC_FLAGS \
-    --no-dynamic-linker \
-    -T "$SCRIPT_DIR/link.ld" \
-    -e "$ENTRY_POINT" \
-    ${LDFLAGS:-} \
-    -o "$ELF" \
-    $OBJECTS
-
 if [ "$SLIB" -eq 1 ]; then
     EXPORTS="$BUILD_DIR/$PROGRAM_NAME.exports"
     NM=${NM:-nm}
 
-    "$NM" -g --defined-only "$ELF" |
-        awk '$3 != "" { print $3 }' |
-        sort -u > "$EXPORTS"
-
+    # A library of the SDK has its header in include/slib, others have
+    # theirs in the library's folder.
     HEADER_ROOT="$SOURCE_ROOT"
     if [ -d "$SOURCE_ROOT/include" ]; then
         HEADER_ROOT="$SOURCE_ROOT/include"
     fi
-    HEADERS=$(
-        find "$HEADER_ROOT" -type f \
-            \( -name '*.h' -o -name '*.hpp' \) \
-            -print | sort
-    )
+    if [ "$SOURCE_ROOT" = "$SCRIPT_DIR/libraries/$PROGRAM_NAME" ] && [ -f "$SCRIPT_DIR/include/slib/$PROGRAM_NAME.h" ]; then
+        HEADER_ROOT="$SCRIPT_DIR/include/slib"
+        HEADERS="$HEADER_ROOT/$PROGRAM_NAME.h"
+    else
+        HEADERS=$(
+            find "$HEADER_ROOT" -type f \
+                \( -name '*.h' -o -name '*.hpp' \) \
+                -print | sort
+        )
+    fi
+
+    # What the library offers: the functions in the MOS_SLIB_IMPORT lines of
+    # its headers. A library without such lines offers everything it has.
+    IMPORTS=$(cat /dev/null $HEADERS | sed -n "s/^[[:space:]]*MOS_SLIB_IMPORT([[:space:]]*$PROGRAM_NAME[[:space:]]*,[[:space:]]*\([A-Za-z_0-9]*\).*/\1/p" | sort -u)
+    VERSION_FLAGS=""
+    if [ -n "$IMPORTS" ]; then
+        { echo "{ global:"; for NAME in $IMPORTS; do echo "    $NAME;"; done; echo "  local: *; };"; } > "$BUILD_DIR/exports.map"
+        VERSION_FLAGS="--version-script=$BUILD_DIR/exports.map"
+    fi
+
+    "$LINKER" \
+        -shared -Bsymbolic -S -z defs --hash-style=sysv --gc-sections \
+        -T "$SCRIPT_DIR/slib.ld" \
+        $VERSION_FLAGS \
+        ${LDFLAGS:-} \
+        -o "$ELF" \
+        $OBJECTS
+
+    "$NM" -D --defined-only "$ELF" |
+        awk '$2 != "A" && $3 != "" { sub(/@.*/, "", $3); print $3 }' |
+        sort -u > "$EXPORTS"
+    for NAME in $IMPORTS; do
+        grep -qx "$NAME" "$EXPORTS" || {
+            echo "$PROGRAM_NAME: its header has MOS_SLIB_IMPORT($PROGRAM_NAME, $NAME), but there is no such function" >&2
+            exit 1
+        }
+    done
 
     python3 "$SCRIPT_DIR/tools/slibbundle.py" \
         "$ELF" \
@@ -341,6 +357,16 @@ if [ "$SLIB" -eq 1 ]; then
 
     echo "Built shared library $OUTPUT"
 else
+    "$LINKER" \
+        -pie \
+        --gc-sections \
+        --no-dynamic-linker \
+        -T "$SCRIPT_DIR/link.ld" \
+        -e _start \
+        ${LDFLAGS:-} \
+        -o "$ELF" \
+        $OBJECTS
+
     mkdir -p "$(dirname -- "$OUTPUT")"
     # A program folder's Resources/ (icon.bmp, fonts, ...) goes into the
     # bundle; runbundle.py picks it up from beside the ELF.

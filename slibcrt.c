@@ -8,12 +8,9 @@
  */
 
 void* memcpy(void* dst, const void* src, unsigned long n) {
-    unsigned char* d = (unsigned char*)dst;
-    const unsigned char* s = (const unsigned char*)src;
+    void* d = dst;
 
-    for (unsigned long i = 0; i < n; ++i)
-        d[i] = s[i];
-
+    __asm__ volatile("rep movsb" : "+D"(d), "+S"(src), "+c"(n) : : "memory");
     return dst;
 }
 
@@ -36,11 +33,9 @@ void* memmove(void* dst, const void* src, unsigned long n) {
 }
 
 void* memset(void* dst, int value, unsigned long n) {
-    unsigned char* d = (unsigned char*)dst;
+    void* d = dst;
 
-    for (unsigned long i = 0; i < n; ++i)
-        d[i] = (unsigned char)value;
-
+    __asm__ volatile("rep stosb" : "+D"(d), "+c"(n) : "a"(value) : "memory");
     return dst;
 }
 

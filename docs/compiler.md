@@ -60,7 +60,8 @@ icon and files of its own:
 
 A folder needs a `main.c` or `main.cpp`. Its other sources are compiled too, and
 its `Resources` folder goes into the app; `Resources/icon.bmp` is the icon.
-Libraries (`--slib`) can only be built on a PC for now.
+`msdk new --slib greet` and `msdk --install greet` make and install a shared library;
+[Shared libraries](libraries.md) has the details, and the five that are there already.
 
 ## Two ways to build
 

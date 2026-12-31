@@ -13,6 +13,7 @@ truth; these pages describe them as of SDK v1.1 and the kernel's
 | [Files](files.md) | `minimalos.h` | MinimaFS: open, create, read, write, seek, list, delete, metadata |
 | [Spawning and waiting](spawn.md) | `process.h` | Start programs with arguments, environment, working directory and redirected output; wait for them; `getenv`; clock helpers |
 | [Compiling on Minimal-OS](compiler.md) | - | `gcc`, `g++` and `msdk` on the OS itself: programs, windowed apps, what the C and C++ libraries can do |
+| [Shared libraries](libraries.md) | `slib.h`, `slib/*.h` | Pictures, zip and tar files, JSON, web requests and settings, ready to use; making your own `.slib` |
 | [Threads](threads.md) | `thread.h` | Threads in one program, `mos_mutex_t` locks, futexes, thread-local storage base |
 | [Memory and randomness](memory.md) | `stdlib.h` | `malloc`, `calloc`, `realloc`, `free`, random bytes, `atoi` |
 | [Virtual memory](vm.md) | `vm.h` | Pages of your own: map, unmap, protect, decommit, reserve/commit, executable mappings, guard pages, where the image and stack live |
