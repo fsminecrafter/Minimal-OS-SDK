@@ -5,6 +5,8 @@
  *     msdk myapp                builds the folder: myapp.run
  *     msdk hello.c              builds one file: hello.run
  *     msdk --run hello.cpp      builds it and starts it
+ *     msdk new --slib mylib     a shared library to start from
+ *     msdk --install mylib      builds it and puts it where every app finds it
  *
  * It takes what the SDK's build.sh takes on a PC: a folder needs a main.c or
  * main.cpp, its other sources are compiled too (not tests/ and examples/), and
@@ -40,7 +42,9 @@ static char *sources[MAX_SOURCES];
 static int source_count;
 static const char *flags[MAX_FLAGS], *link_flags[MAX_FLAGS];
 static int flag_count, link_count;
-static int small, verbose;
+static int small, verbose, library;
+static const char *library_name;
+static int export_count;
 
 static _Noreturn void die(const char *format, ...)
 {
@@ -143,7 +147,10 @@ static void run(const char *const *argv)
 {
     int status;
     pid_t pid = start(argv);
-    if (waitpid(pid, &status, 0) != pid || !ended_well(status)) die("%s failed", argv[0]);
+    if (waitpid(pid, &status, 0) != pid || !ended_well(status)) {
+        if (export_count) die("not built. Is there a function for every MOS_SLIB_IMPORT line in the header?");
+        die("%s failed", argv[0]);
+    }
 }
 
 /* ---------------------------------------------------------------- compile */
@@ -168,6 +175,10 @@ static const char **compile_command(const char *root, const char *source, const 
         a[n++] = "-O2"; a[n++] = "-ffunction-sections"; a[n++] = "-fdata-sections";
     }
     a[n++] = "-DMINIMALOS_TARGET";
+    if (library) {
+        a[n++] = "-fPIC";                       /* after -fPIE: the last one counts */
+        a[n++] = text("-DMOS_SLIB_SELF=%s", library_name);
+    }
     if (root) {
         a[n++] = text("-I%s/src", root);
         a[n++] = text("-I%s/include", root);
@@ -182,8 +193,9 @@ static const char **compile_command(const char *root, const char *source, const 
 
 /* ----------------------------------------------------------------- bundle */
 
-/* MINIRUN1: "MINIRUN1", version, count; then for each file its name (64
- * bytes), offset and size; then the files. As tools/runbundle.py makes it. */
+/* "MINIRUN1" (a library: "MINISLIB1"), version, count; then for each file its
+ * name (64 bytes), offset and size; then the files. As tools/runbundle.py and
+ * tools/slibbundle.py make it. */
 struct file { char name[64]; char *path; uint32_t offset, size; };
 static struct file files[1024];
 static int file_count;
@@ -214,10 +226,11 @@ static void bundle_write(const char *output)
 {
     static char buffer[65536];
     char *part = text("%s.part", output);
-    uint32_t head[2] = { 1, (uint32_t)file_count }, offset = 16 + 72 * (uint32_t)file_count;
+    const char *magic = library ? "MINISLIB1" : "MINIRUN1";
+    uint32_t head[2] = { 1, (uint32_t)file_count }, offset = (uint32_t)strlen(magic) + 8 + 72 * (uint32_t)file_count;
     FILE *out = fopen(part, "wb");
     if (!out) die("cannot write %s: %s", part, strerror(errno));
-    fwrite("MINIRUN1", 1, 8, out);
+    fwrite(magic, 1, strlen(magic), out);
     fwrite(head, 4, 2, out);
     for (int i = 0; i < file_count; i++) {
         files[i].offset = offset;
@@ -237,6 +250,62 @@ static void bundle_write(const char *output)
     int bad = ferror(out);
     if (fclose(out) || bad) { unlink(part); die("cannot write %s: is the disk full?", output); }
     if (rename(part, output)) die("cannot write %s: %s", output, strerror(errno));
+}
+
+/* -------------------------------------------------------------- libraries */
+
+static char *headers[256], *exports[4096];
+static int header_count;
+
+static void find_headers(const char *folder)
+{
+    char **names = names_in(folder);
+    for (int i = 0; names[i]; i++) {
+        char *path = text("%s/%s", folder, names[i]);
+        if (is_dir(path)) { if (strcmp(names[i], "tests") && strcmp(names[i], "examples")) find_headers(path); }
+        else if (ends_with(names[i], ".h") || ends_with(names[i], ".hpp")) {
+            if (header_count == 256) die("too many headers");
+            headers[header_count++] = path;
+        }
+    }
+}
+
+/* What the library offers: MOS_SLIB_IMPORT(mylib, function); lines. */
+static void find_exports(const char *header)
+{
+    char line[1024], lib[128], function[256];
+    FILE *f = fopen(header, "r");
+    if (!f) die("cannot read %s: %s", header, strerror(errno));
+    while (fgets(line, sizeof line, f)) {
+        if (sscanf(line, " MOS_SLIB_IMPORT( %127[^ ,\t] , %255[A-Za-z0-9_]", lib, function) != 2 || strcmp(lib, library_name)) continue;
+        if (export_count == 4096) die("too many functions");
+        exports[export_count++] = text("%s", function);
+    }
+    fclose(f);
+}
+
+static char *write_list(char *path, const char *before, const char *each, const char *after)
+{
+    FILE *f = fopen(path, "w");
+    if (!f) die("cannot write %s: %s", path, strerror(errno));
+    fputs(before, f);
+    for (int i = 0; i < export_count; i++) fprintf(f, each, exports[i]);
+    fputs(after, f);
+    if (fclose(f)) die("cannot write %s", path);
+    return path;
+}
+
+static void copy_file(const char *from, const char *to)
+{
+    static char buffer[65536];
+    FILE *in = fopen(from, "rb"), *out = fopen(to, "wb");
+    size_t n;
+    if (!in) die("cannot read %s: %s", from, strerror(errno));
+    if (!out) die("cannot write %s: %s", to, strerror(errno));
+    while ((n = fread(buffer, 1, sizeof buffer, in))) fwrite(buffer, 1, n, out);
+    int bad = ferror(out) | ferror(in);
+    fclose(in);
+    if (fclose(out) || bad) die("cannot write %s", to);
 }
 
 /* -------------------------------------------------------------------- new */
@@ -266,6 +335,61 @@ static const char template[] =
 "    return easyui.run();\n"
 "}\n";
 
+static const char library_header[] =
+"/* %1$s.slib. An app that includes this can call the functions below; the\n"
+" * library loads by itself.  Build and install it:  msdk --install %1$s */\n"
+"#ifndef %1$s_H\n"
+"#define %1$s_H\n"
+"#include \"slib.h\"\n"
+"#ifdef __cplusplus\n"
+"extern \"C\" {\n"
+"#endif\n"
+"\n"
+"int %1$s_add(int a, int b);\n"
+"\n"
+"/* One line for each function that apps can call. */\n"
+"MOS_SLIB_IMPORT(%1$s, %1$s_add);\n"
+"\n"
+"#ifdef __cplusplus\n"
+"}\n"
+"#endif\n"
+"#endif\n";
+static const char library_source[] =
+"/* The guide to libraries: 0:/sdk/docs/libraries.md */\n"
+"#include \"%1$s.h\"\n"
+"\n"
+"int %1$s_add(int a, int b)\n"
+"{\n"
+"    return a + b;\n"
+"}\n";
+
+static void new_file(const char *path, const char *format, const char *name)
+{
+    if (is_file(path)) die("%s is there already", path);
+    FILE *f = fopen(path, "w");
+    if (!f) die("cannot write %s: %s", path, strerror(errno));
+    fprintf(f, format, name);
+    if (fclose(f)) die("cannot write %s", path);
+}
+
+static int name_fits(const char *name)          /* it becomes part of names in C */
+{
+    if (!*name || (*name >= '0' && *name <= '9') || strlen(name) > 58) return 0;
+    for (; *name; name++) if (!strchr("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_", *name)) return 0;
+    return 1;
+}
+
+static void new_library(const char *folder)
+{
+    const char *name = strrchr(folder, '/') ? strrchr(folder, '/') + 1 : folder;
+    if (!name_fits(name)) die("a library's name is made of letters, digits and _");
+    make_folder(folder);
+    char *c = text("%s/%s.c", folder, name), *h = text("%s/%s.h", folder, name);
+    new_file(h, library_header, name);
+    new_file(c, library_source, name);
+    printf("Created %s and %s\nBuild and install it:  msdk --install %s\nThen, in any app:      #include <slib/%s.h>\n", h, c, folder, name);
+}
+
 static void new_app(const char *folder)
 {
     const char *name = strrchr(folder, '/') ? strrchr(folder, '/') + 1 : folder;
@@ -286,9 +410,13 @@ static void usage(FILE *to)
 {
     fputs("Usage: msdk [options] <source.c | source.cpp | folder>\n"
           "       msdk new <name>        a new app to start from\n"
+          "       msdk new --slib <name> a new shared library to start from\n"
           "  -o, --output <file.run>    where the app goes (default: here, <name>.run)\n"
           "  --icon <icon.bmp | .ico>   its icon (or put it in the folder as Resources/icon.bmp)\n"
           "  --run                      start it when it is built\n"
+          "  --slib                     build a shared library, <name>.slib\n"
+          "  --install                  the same, and put it in place for every app:\n"
+          "                             0:/programs/libraries and #include <slib/name.h>\n"
           "  --small                    without the C library, as build.sh on a PC does\n"
           "  -v                         show the commands\n"
           "  -D... -I... -O... -W... -f... -std=... -g -l... -L...   for the compiler\n", to);
@@ -303,14 +431,15 @@ static const char *need(int c, char **v, int *i)
 int main(int c, char **v)
 {
     const char *input = NULL, *output = NULL, *icon = NULL, *prefix = getenv("MSDK_PREFIX");
-    int start_it = 0;
+    int start_it = 0, install = 0;
     if (!(sdk = getenv("MSDK_DIR"))) sdk = "/sdk";
     if (!prefix) prefix = "";
     snprintf(tool_gcc, sizeof tool_gcc, "%sgcc", prefix);
     snprintf(tool_gxx, sizeof tool_gxx, "%sg++", prefix);
     snprintf(tool_ld, sizeof tool_ld, "%sld", prefix);
 
-    if (c == 3 && !strcmp(v[1], "new")) { new_app(v[2]); return 0; }
+    if (c == 3 && !strcmp(v[1], "new") && v[2][0] != '-') { new_app(v[2]); return 0; }
+    if (c == 4 && !strcmp(v[1], "new") && !strcmp(v[2], "--slib")) { new_library(v[3]); return 0; }
     for (int i = 1; i < c; i++) {
         const char *a = v[i];
         if (!strcmp(a, "-o") || !strcmp(a, "--output")) output = need(c, v, &i);
@@ -319,7 +448,8 @@ int main(int c, char **v)
         else if (!strcmp(a, "--small")) small = 1;
         else if (!strcmp(a, "-v")) verbose = 1;
         else if (!strcmp(a, "-h") || !strcmp(a, "--help")) { usage(stdout); return 0; }
-        else if (!strcmp(a, "--slib")) die("shared libraries (.slib) can only be built on a PC for now, with build.sh --slib");
+        else if (!strcmp(a, "--slib")) library = 1;
+        else if (!strcmp(a, "--install")) library = install = 1;
         else if (a[0] == '-' && a[1] && strchr("lL", a[1])) { if (link_count < 60) link_flags[link_count++] = a; }
         else if (a[0] == '-' && a[1] && strchr("DUIOWfsgm", a[1])) { if (flag_count < 60) flags[flag_count++] = a; }
         else if (a[0] == '-') { usage(stderr); return 2; }
@@ -336,8 +466,9 @@ int main(int c, char **v)
     if (!(full = realpath(input, NULL))) die("no such file or folder: %s", input);
     if (is_dir(full)) {
         root = full;
-        if (!is_file(text("%s/main.c", root)) && !is_file(text("%s/main.cpp", root))) die("no main.c or main.cpp in %s", input);
+        if (!library && !is_file(text("%s/main.c", root)) && !is_file(text("%s/main.cpp", root))) die("no main.c or main.cpp in %s", input);
         find_sources(root);
+        if (!source_count) die("no C or C++ files in %s", input);
         name = text("%s", strrchr(full, '/') + 1);
     } else {
         if (!is_source(full)) die("not a C or C++ file: %s", input);
@@ -345,13 +476,25 @@ int main(int c, char **v)
         name = text("%s", strrchr(full, '/') + 1);
         *strrchr(name, '.') = 0;
     }
-    if (!output) output = text("%s.run", name);
-    if (is_dir(output)) output = text("%s/%s.run", output, name);
+    if (library) {
+        if (start_it) die("a library can't be started. Build an app that uses it.");
+        if (strlen(name) > 58) die("the library's name is too long");
+        small = 1;
+        library_name = name;
+        char *folder = root ? text("%s", root) : text("%s", full);
+        if (!root) *strrchr(folder, '/') = 0;
+        if (root) find_headers(is_dir(text("%s/include", root)) ? text("%s/include", root) : root);
+        else if (is_file(text("%s/%s.h", folder, name))) headers[header_count++] = text("%s/%s.h", folder, name);
+        for (int i = 0; i < header_count; i++) find_exports(headers[i]);
+        if (!output && install) { make_folder("/programs/libraries"); output = text("/programs/libraries/%s.slib", name); }
+    }
+    if (!output) output = text("%s.%s", name, library ? "slib" : "run");
+    if (is_dir(output)) output = text("%s/%s.%s", output, name, library ? "slib" : "run");
     if (icon && !is_file(icon)) die("no such icon: %s", icon);
 
     char *work = text("/tmp/msdk/%s", name), *elf = text("%s/main.elf", work);
     make_folder(work);
-    if (small) sources[source_count++] = text("%s/crt0.c", sdk);
+    if (small) sources[source_count++] = text("%s/%s", sdk, library ? "slibcrt.c" : "crt0.c");
 
     /* Compile, as many at a time as there are processors. */
     long at_once = sysconf(_SC_NPROCESSORS_ONLN);
@@ -386,7 +529,16 @@ int main(int c, char **v)
     const char **link = calloc((size_t)source_count + 96, sizeof *link);
     int n = 0;
     if (!link) die("out of memory");
-    if (small) {
+    if (library) {
+        link[n++] = tool_ld;
+        link[n++] = "-shared"; link[n++] = "-Bsymbolic"; link[n++] = "-S"; link[n++] = "-z"; link[n++] = "defs";
+        link[n++] = "--hash-style=sysv"; link[n++] = "--gc-sections";
+        link[n++] = "-T"; link[n++] = text("%s/slib.ld", sdk);
+        if (export_count) {
+            link[n++] = "--no-undefined-version";       /* each of them must be there */
+            link[n++] = text("--version-script=%s", write_list(text("%s/exports.map", work), "{ global:\n", "%s;\n", "local: *; };\n"));
+        }
+    } else if (small) {
         link[n++] = tool_ld; link[n++] = "--no-warn-rwx-segments";
         link[n++] = "-pie"; link[n++] = "--gc-sections"; link[n++] = "--no-dynamic-linker";
         link[n++] = "-T"; link[n++] = text("%s/link.ld", sdk);
@@ -401,16 +553,34 @@ int main(int c, char **v)
     run(link);
 
     /* Pack. */
-    bundle_add("main.elf", elf);
+    bundle_add(library ? "library.elf" : "main.elf", elf);
+    if (library) {
+        if (export_count) bundle_add("exports.txt", write_list(text("%s/exports.txt", work), "", "%s\n", ""));
+        for (int i = 0; i < header_count; i++) {
+            const char *inner = strrchr(headers[i], '/') + 1;
+            if (root) {
+                char *top = is_dir(text("%s/include", root)) ? text("%s/include/", root) : text("%s/", root);
+                inner = headers[i] + strlen(top);
+            }
+            bundle_add(text("include/%s", inner), headers[i]);
+        }
+    }
     if (icon) bundle_add(ends_with(icon, ".ico") ? "icon.ico" : "icon.bmp", text("%s", icon));
     if (root && is_dir(text("%s/Resources", root))) bundle_folder(text("%s/Resources", root), "Resources");
     bundle_write(output);
     for (int i = 0; i < source_count; i++) unlink(objects[i]);
     unlink(elf);
+    if (library) { unlink(text("%s/exports.map", work)); unlink(text("%s/exports.txt", work)); }
     rmdir(work);
     struct stat s;
     printf("Built %s (%ld KB)\n", output, stat(output, &s) ? 0L : (long)((s.st_size + 1023) / 1024));
 
+    if (install) {
+        char *to = text("%s/include/slib", sdk);
+        make_folder(to);
+        for (int i = 0; i < header_count; i++) copy_file(headers[i], text("%s%s", to, strrchr(headers[i], '/')));
+        if (header_count) printf("Use it in any app with  #include <slib/%s>\n", strrchr(headers[0], '/') + 1);
+    }
     if (start_it) {
         char *path = strchr(output, '/') ? text("%s", output) : text("./%s", output);
         const char *argv[] = { path, NULL };

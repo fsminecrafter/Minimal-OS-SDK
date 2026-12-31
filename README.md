@@ -85,22 +85,20 @@ bundle is installed at `0:/etc/minimaSSL.slib`.
 thing (getting and sharing Deliver packages) built from the same code. The
 image build installs it as `0:/programs/DeliverManager.run`.
 
-Build a shared library with `--slib`:
+### Shared libraries
 
-    ./build.sh --slib libraries/math
+The SDK has five: pictures (`image`), zip and tar files (`archive`), `json`, web
+requests (`http`) and settings (`config`). A program only includes the header:
 
-Example library:
+    #include <slib/image.h>
+
+The library is loaded from `0:/programs/libraries` at the first call. Build your own
+with `--slib`:
 
     ./build.sh --slib examples/example-slib
 
-The `.slib` bundle contains the linked ELF, an export manifest of global
-symbols, and public `.h`/`.hpp` files. When a library has an `include/`
-directory, those headers are stored relative to it under the bundle's
-`include/` path; otherwise headers are stored relative to the library folder.
-Headers are kept as public interface metadata for the runtime loader; `static`
-symbols are not exported. The bundle format is `MINISLIB1`; kernel-side loading and
-per-process shared/private mapping are provided by the operating system, not
-by this packaging script.
+`examples/use-library.c` uses that one. [docs/libraries.md](docs/libraries.md) has the
+rest: what each library can do, making and installing one, and the file format.
 
 The build script compiles `crt0.c`, compiles the selected source, links
 `main.elf` with `link.ld`, and packages it with `mkrun.sh`. It uses `gcc`,
