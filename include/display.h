@@ -41,11 +41,32 @@ static inline uint32_t mos_display_modes(uint32_t display,
     return count <= max ? (uint32_t)count : 0u;
 }
 
-/* 0 x 0 is the screen's own resolution; `flags` are SYS_DISPLAY_SET_*. */
+/* 0 x 0 is the screen's own resolution, `refresh_mhz` 0 the fastest rate;
+ * `flags` are SYS_DISPLAY_SET_*. */
+static inline uint64_t mos_display_set_mode(uint32_t display, uint32_t width,
+                                            uint32_t height,
+                                            uint32_t refresh_mhz,
+                                            uint32_t flags) {
+    syscall_display_mode_t mode = {width, height, refresh_mhz, 0};
+    return mos_display_call(SYS_DISPLAY_SET, display, &mode, flags);
+}
+
 static inline uint64_t mos_display_set(uint32_t display, uint32_t width,
                                        uint32_t height, uint32_t flags) {
-    syscall_display_mode_t mode = {width, height, 0, 0};
-    return mos_display_call(SYS_DISPLAY_SET, display, &mode, flags);
+    return mos_display_set_mode(display, width, height, 0, flags);
+}
+
+/* One desktop across these displays (display 0 among them); 0 places: only
+ * display 0. For the program that owns the screen: read the size again with
+ * mos_graphics_info after it. */
+static inline uint64_t mos_display_layout(const syscall_display_place_t* places,
+                                          uint32_t count) {
+    return mos_display_call(SYS_DISPLAY_LAYOUT, 0, places, count);
+}
+
+/* A number that changes when displays come or go. */
+static inline uint64_t mos_display_changes(void) {
+    return mos_display_call(SYS_DISPLAY_CHANGES, 0, 0, 0);
 }
 
 #endif
