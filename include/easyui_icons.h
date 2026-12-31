@@ -68,7 +68,12 @@ static const struct { const eui_stroke_t* strokes; int count; } eui_icons[] = {
     EUI_ICON_ROW(settings), EUI_ICON_ROW(info), EUI_ICON_ROW(clock), EUI_ICON_ROW(divide), EUI_ICON_ROW(equals),
     EUI_ICON_ROW(backspace), EUI_ICON_ROW(replace), EUI_ICON_ROW(list),
 };
-_Static_assert(sizeof eui_icons / sizeof eui_icons[0] == EASYUI_ICON_COUNT, "one entry per EASYUI_ICON_*");
+#ifdef __cplusplus
+static_assert(
+#else
+_Static_assert(
+#endif
+    sizeof eui_icons / sizeof eui_icons[0] == EASYUI_ICON_COUNT, "one entry per EASYUI_ICON_*");
 
 static int32_t eui_isqrt64(int64_t v) {
     int64_t r = 0, bit = (int64_t)1 << 30;

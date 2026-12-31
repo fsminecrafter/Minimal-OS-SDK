@@ -152,6 +152,34 @@ for (long n; pid > 0 && (n = mos_spawn_read(pid, part, sizeof part)) != 0;) {
 if (pid > 0) mos_waitpid(pid, NULL, 0);
 ```
 
+## `mos_stdin_read`
+
+```c
+long mos_stdin_read(void* buffer, size_t size);
+```
+
+Reads what is typed for the program in the terminal, a line at a time, or what
+its parent writes to it. Sleeps until there is something.
+
+**Returns** the number of bytes, or `0` at the end of the input (Ctrl+D in
+Terminal, or the parent called `mos_spawn_write_end`).
+
+## `mos_spawn_write`
+
+```c
+long mos_spawn_write(long pid, const void* data, size_t size);
+long mos_spawn_write_end(long pid);
+```
+
+Gives a child something to read. The child must have been started with the flag
+`SYS_SPAWN_STDIN` (see [`mos_spawn_pipe`](#mos_spawn_pipe)); without it, a child
+reads from the same input as its parent. `mos_spawn_write_end` says that nothing
+more will come.
+
+**Returns** how many bytes were taken (it can be fewer than `size`);
+`SYS_ERR_AGAIN` when 16 KB are already waiting to be read (it never sleeps);
+`SYS_ERR_NOTFOUND` when there is no such child, or it has ended.
+
 ## `mos_waitpid`
 
 ```c
@@ -216,7 +244,9 @@ int64_t  mos_time_unix(void);
 
 `SYS_SPAWN` (53): `rdi` = a `syscall_spawn_t*` (`size`, `path`, `argv`,
 `argc`, `envp`, `cwd`, `stdout_path`, `stderr_path`, `flags`: 0 or
-`SYS_SPAWN_PIPE`). `SYS_SPAWN_READ` (57): `rdi` = pid, `rsi` = buffer,
+`SYS_SPAWN_PIPE`, `SYS_SPAWN_STDIN`). `SYS_STDIN` (61): `rdi` = `SYS_STDIN_READ`
+(`rsi` = buffer, `rdx` = size), `SYS_STDIN_WRITE` (`rsi` = pid, `rdx` = data, `r10` =
+size) or `SYS_STDIN_END` (`rsi` = pid). `SYS_SPAWN_READ` (57): `rdi` = pid, `rsi` = buffer,
 `rdx` = its size. `SYS_WAIT` (54): `rdi` = pid (`SYS_WAIT_ANY` = 0), `rsi` = flags
 (`SYS_WAIT_NOHANG`), `rdx` = a `syscall_wait_t*` or NULL
 (`exit_code`, `flags` with `SYS_WAIT_CRASHED` / `SYS_WAIT_KILLED`,

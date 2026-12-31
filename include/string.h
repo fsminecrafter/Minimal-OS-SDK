@@ -1,3 +1,10 @@
+/* A program made with Minimal-OS's own gcc or g++ has a whole C library: then
+ * its <string.h> is used, and only the extras below come from here. (The SDK's
+ * build.sh and msdk --small build without one.) */
+#if defined(__minimalos__) && __STDC_HOSTED__
+#include_next <string.h>
+#endif
+
 #ifndef MINIMALOS_STRING_H
 #define MINIMALOS_STRING_H
 
@@ -15,6 +22,7 @@
  * gets them whether or not it includes this header.
  */
 
+#if !(defined(__minimalos__) && __STDC_HOSTED__)
 static inline size_t strlen(const char* s) {
     size_t n = 0;
     while (s[n]) n++;
@@ -39,6 +47,7 @@ static inline char* strcpy(char* dst, const char* src) {
     while ((*dst++ = *src++)) { }
     return out;
 }
+#endif
 
 // Always NUL-terminates, unlike the C library's strncpy. Truncates if
 // the source does not fit.
@@ -50,6 +59,7 @@ static inline char* strlcpy_safe(char* dst, const char* src, size_t size) {
     return dst;
 }
 
+#if !(defined(__minimalos__) && __STDC_HOSTED__)
 static inline char* strchr(const char* s, int c) {
     for (; *s; s++) if (*s == (char)c) return (char*)s;
     return (c == 0) ? (char*)s : NULL;
@@ -71,6 +81,7 @@ static inline char* strstr(const char* haystack, const char* needle) {
     }
     return NULL;
 }
+#endif
 
 static inline int mos_memcmp(const void* a, const void* b, size_t n) {
     const unsigned char* x = (const unsigned char*)a;
@@ -93,10 +104,12 @@ static inline int mos_memeq_ct(const void* a, const void* b, size_t n) {
     return diff == 0;
 }
 
+#if !(defined(__minimalos__) && __STDC_HOSTED__)
 // Out-of-line versions supplied by crt0.c.
 void* memcpy(void* dst, const void* src, size_t n);
 void* memmove(void* dst, const void* src, size_t n);
 void* memset(void* dst, int value, size_t n);
 int   memcmp(const void* a, const void* b, size_t n);
+#endif
 
 #endif // MINIMALOS_STRING_H

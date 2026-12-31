@@ -1,3 +1,10 @@
+/* A program made with Minimal-OS's own gcc or g++ has a whole C library: then
+ * its <stdio.h> is used, and only the extras below come from here. (The SDK's
+ * build.sh and msdk --small build without one.) */
+#if defined(__minimalos__) && __STDC_HOSTED__
+#include_next <stdio.h>
+#endif
+
 #ifndef MINIMALOS_STDIO_H
 #define MINIMALOS_STDIO_H
 
@@ -112,6 +119,7 @@ static inline long mos_vprintf(const char* format, va_list args) {
     return written;
 }
 
+#if !(defined(__minimalos__) && __STDC_HOSTED__)
 static inline long printf(const char* format, ...) {
     va_list args;
     va_start(args, format);
@@ -119,5 +127,6 @@ static inline long printf(const char* format, ...) {
     va_end(args);
     return result;
 }
+#endif
 
 #endif

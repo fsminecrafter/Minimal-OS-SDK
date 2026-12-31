@@ -21,6 +21,15 @@ GLSL-style shaders (FGSL) - see [`docs/farcadegl.md`](docs/farcadegl.md),
 [`docs/fgsl.md`](docs/fgsl.md) and `programs/fglcube`.
 
 
+## On Minimal-OS itself
+
+`gcc`, `g++` and `msdk` run on Minimal-OS, with the whole C and C++ standard
+library: `msdk new myapp`, then `msdk --run myapp`. See
+[`docs/compiler.md`](docs/compiler.md). [`toolchain/`](toolchain/README.md) builds
+them.
+
+## On a PC
+
 Install the native compiler and linker tools on Debian or Ubuntu:
 
     ./install-toolchain.sh

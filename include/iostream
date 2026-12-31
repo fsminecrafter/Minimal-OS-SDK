@@ -1,3 +1,8 @@
+/* A program made with Minimal-OS's own g++ has the whole C++ library. This is
+ * for the SDK's build.sh and msdk --small, which build without one. */
+#if defined(__minimalos__) && __STDC_HOSTED__
+#include_next <iostream>
+#else
 #ifndef MINIMALOS_IOSTREAM_H
 #define MINIMALOS_IOSTREAM_H
 
@@ -49,4 +54,5 @@ static ostream cout;
 
 } // namespace std
 
+#endif
 #endif
