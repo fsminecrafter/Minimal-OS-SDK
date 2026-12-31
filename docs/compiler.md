@@ -30,6 +30,14 @@ What you type goes to the running program when you press Enter. Ctrl+D ends the
 input, Ctrl+C stops the program. `g++` does the same for C++. The usual options
 work: `-O2`, `-g`, `-Wall`, `-std=c++23`, `-c`, `-I`, `-l`.
 
+## In Code
+
+Code does the same without Terminal. Ctrl+Shift+N makes a project and F5 builds
+and runs it. A folder with a `main.c` or `main.cpp` is built as a whole, any other
+file with a `main()` on its own. Errors are underlined in the text, and F8 goes to
+the next one. Code builds with `-Og`, which is about three times as fast as `-O2`;
+"Optimise fully" in the menu next to Run turns `-O2` on for a finished program.
+
 ## A windowed app
 
 With the SDK on the drive, its headers are found without any option:
