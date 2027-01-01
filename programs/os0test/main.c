@@ -4104,6 +4104,11 @@ static void w_low_prio(void* arg) {
     __atomic_add_fetch(&g_churn_count, 1, __ATOMIC_SEQ_CST);
 }
 
+static void w_first_switch(void* arg) {
+    (void)arg;
+    __atomic_add_fetch(&g_churn_count, 1, __ATOMIC_SEQ_CST);
+}
+
 static void test_smp_affinity_priority(void) {
     stage("smp_affinity");
     if (!g_multi) {
@@ -4193,6 +4198,20 @@ static void test_smp_affinity_priority(void) {
         mos_thread_join(&nt);
     }
     EXPECT(inherited == (long)MOS_PRIO_NORMAL, "smp_priority_inherited_by_new_thread", "inherited %ld", inherited);
+    /* A timer interrupt during the very first switch to a thread once made the
+     * kernel start it at address 0. It takes many first switches to hit that. */
+    int started = 0;
+    g_churn_count = 0;
+    for (int i = 0; i < 1500; i++) {
+        g_prio_go = 1;
+        if (mos_thread_create_ex(&nt, w_first_switch, NULL, 32 * 1024, NULL) != 0) break;
+        mos_thread_set_priority(&nt, MOS_PRIO_NORMAL);
+        if (i & 1) mos_sleep(1);
+        mos_thread_join(&nt);
+        started++;
+    }
+    EXPECT(started == 1500 && g_churn_count == 1500, "smp_first_switch_to_a_thread",
+           "%d started, %u ran", started, (unsigned)g_churn_count);
     EXPECT(mos_thread_set_priority((const mos_thread_t*)&(mos_thread_t){ .id = 1 }, MOS_PRIO_LOW) < 0,
            "smp_priority_of_foreign_thread_refused", "accepted");
 }
