@@ -447,7 +447,7 @@ cube with one color per face (`NULL` for the default colors);
 | Command buffer | 1 MiB per submit (FarcadeGL grows its buffer as needed) |
 | Shader program | 2048 instructions per stage, 32 temporary vec4s, 8 varyings, 64 uniform vec4s (a `mat4` uses 4), 256 constant vec4s, 16 texture units (4 before ABI 4), 4 storage-buffer bindings |
 | Mip levels | 13 (4096 × 4096 down to 1 × 1) |
-| Objects per process | 1024 surfaces (contexts and textures), 4096 buffers, 1024 shaders; shared by the threads of a program |
+| Objects per process | 8192 surfaces (contexts and textures), 16384 buffers, 4096 shaders (1024, 4096 and 1024 before ABI 5); shared by the threads of a program |
 
 ## Performance
 

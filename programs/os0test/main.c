@@ -4573,15 +4573,15 @@ static void test_gpu(void) {
     EXPECT_RET(gpu_call(&g), SYS_SUCCESS, "gpu_v2_wait_harmless");
 
     /* Quota: one program cannot take every buffer slot. */
-    static uint32_t many[4200];
+    static uint32_t many[16400];
     uint32_t made = 0;
     long last_r = 0;
-    for (uint32_t i = 0; i < 4200; i++) {
+    for (uint32_t i = 0; i < 16400; i++) {
         many[i] = gpu_new_buffer(16, &last_r);
         if (!many[i]) break;
         made++;
     }
-    EXPECT(made == 4096 && last_r == ERR(SYS_ERR_NOMEM), "gpu_buffer_quota",
+    EXPECT(made == 16384 && last_r == ERR(SYS_ERR_NOMEM), "gpu_buffer_quota",
            "made %u, last %ld (%s)", made, last_r, ename(last_r));
     for (uint32_t i = 0; i < made; i++) gpu_destroy(SYS_GPU_DESTROY_BUFFER, many[i]);
     uint32_t after = gpu_new_buffer(16, &r);
