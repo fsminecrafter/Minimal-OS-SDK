@@ -362,6 +362,10 @@ typedef struct {
 // instead of moving it. It ends when the flag is cleared, the window
 // loses focus, or a window manager menu opens.
 #define SYSCALL_WINDOW_POINTER_LOCK (1u << 6)
+// The window draws its own cursor, or none: the window manager does not
+// show one over the window's content while it is focused. The mouse still
+// moves and sends events as usual.
+#define SYSCALL_WINDOW_HIDE_CURSOR  (1u << 7)
 
 typedef enum {
     SYSCALL_WINDOW_EVENT_RESIZED = 1,

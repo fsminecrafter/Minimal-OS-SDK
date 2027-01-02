@@ -201,6 +201,18 @@ static inline uint64_t mos_window_set_pointer_lock(uint32_t id, bool locked) {
     return mos_window_set_flags(id, flags & ~SYSCALL_WINDOW_FOCUSED);
 }
 
+// Hides the cursor over the window's content while the window is focused
+// (a game that draws its own). The mouse keeps moving and sending events.
+static inline uint64_t mos_window_set_cursor_hidden(uint32_t id, bool hidden) {
+    syscall_window_info_t info;
+    uint64_t result = mos_window_get_info(id, &info);
+    if (result != SYS_SUCCESS) return result;
+    uint32_t flags = hidden
+        ? info.flags | SYSCALL_WINDOW_HIDE_CURSOR
+        : info.flags & ~SYSCALL_WINDOW_HIDE_CURSOR;
+    return mos_window_set_flags(id, flags & ~SYSCALL_WINDOW_FOCUSED);
+}
+
 static inline uint64_t mos_window_set_visible(uint32_t id, bool visible) {
     syscall_window_info_t info;
     uint64_t result = mos_window_get_info(id, &info);
