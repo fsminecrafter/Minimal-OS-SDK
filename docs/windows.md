@@ -62,6 +62,7 @@ int main(void) {
 | `SYSCALL_WINDOW_MINIMIZED` | Hidden in the taskbar |
 | `SYSCALL_WINDOW_FOCUSED` | Has keyboard focus. Read-only for applications: only mosWM sets it |
 | `SYSCALL_WINDOW_POINTER_LOCK` | Wants the mouse to itself (games): see `mos_window_set_pointer_lock` |
+| `SYSCALL_WINDOW_HIDE_CURSOR` | No cursor over the window's content: see `mos_window_set_cursor_hidden` |
 
 ## `mos_window_create`
 
@@ -413,6 +414,17 @@ uint64_t mos_window_set_resizable(uint32_t id, bool resizable);
 ```
 
 Sets or clears `SYSCALL_WINDOW_RESIZABLE`.
+
+## `mos_window_set_cursor_hidden`
+
+```c
+uint64_t mos_window_set_cursor_hidden(uint32_t id, bool hidden);
+```
+
+Sets or clears `SYSCALL_WINDOW_HIDE_CURSOR`, for programs that draw their own
+cursor. While the window is focused, mosWM shows no cursor over its content.
+The mouse moves and sends events as usual; the cursor is back over the title
+bar, other windows, menus and the taskbar.
 
 ## `mos_window_set_pointer_lock`
 
